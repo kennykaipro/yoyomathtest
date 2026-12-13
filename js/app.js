@@ -1,3 +1,437 @@
+
+/* ============================================================
+ * GitHub 数据读写适配层
+ * 本地优先：所有 saveRaw 立即写 localStorage；已配置时再异步同步到
+ * GitHub 仓库的 data/state.json。冲突时保留双方，绝不静默覆盖。
+ * 控制台 / 后续设置页可通过 window.MathBankCloud 调用。
+ * ============================================================ */
+(function () {
+  'use strict';
+
+  var CONFIG_KEY = 'mathbank_cloud_config_v1';
+  var STATUS_KEY = 'mathbank_cloud_status_v1';
+  var INIT_KEY = 'mathbank_cloud_initialized_v1';
+  var DEVICE_KEY = 'mathbank_cloud_device_v1';
+  var DEFAULT_CONFIG = {
+    owner: 'kennykaipro',
+    repo: 'yoyomathtest',
+    branch: 'main',
+    path: 'data/state.json',
+    token: '',
+    enabled: true,
+    autoSync: true,
+    debounceMs: 30000
+  };
+
+  var config = readJSON(CONFIG_KEY, null) || null;
+  var savedStatus = readJSON(STATUS_KEY, {}) || {};
+  var dirty = !!savedStatus.dirty;
+  var dirtyKeys = savedStatus.dirtyKeys || {};
+  var lastRemoteSha = savedStatus.lastRemoteSha || null;
+  var lastSyncAt = savedStatus.lastSyncAt || 0;
+  var state = savedStatus.state || 'idle';
+  var lastError = savedStatus.lastError || '';
+  var conflictAt = savedStatus.conflictAt || 0;
+  var booting = true;
+  var applyingRemote = false;
+  var syncing = false;
+  var currentSync = null;
+  var syncTimer = null;
+  var listeners = [];
+  var deviceId = null;
+  try { deviceId = localStorage.getItem(DEVICE_KEY); } catch (e) {}
+  if (!deviceId) {
+    deviceId = 'dev_' + Date.now().toString(36) + '_' + Math.random().toString(36).slice(2, 8);
+    try { localStorage.setItem(DEVICE_KEY, deviceId); } catch (e) {}
+  }
+
+  function readJSON(key, fallback) {
+    try {
+      var raw = localStorage.getItem(key);
+      return raw === null ? fallback : JSON.parse(raw);
+    } catch (e) { return fallback; }
+  }
+  function writeJSON(key, value) {
+    try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) {}
+  }
+  function isConfigured() {
+    return !!(config && config.enabled && config.owner && config.repo && config.branch && config.path && config.token);
+  }
+  function cleanConfig(c) {
+    return {
+      owner: String(c.owner || '').trim(),
+      repo: String(c.repo || '').trim(),
+      branch: String(c.branch || 'main').trim(),
+      path: String(c.path || 'data/state.json').trim().replace(/^\/+/, ''),
+      token: String(c.token || '').trim(),
+      enabled: c.enabled !== false,
+      autoSync: c.autoSync !== false,
+      debounceMs: Math.max(5000, Number(c.debounceMs) || 30000)
+    };
+  }
+  function publicStatus() {
+    return {
+      configured: isConfigured(),
+      enabled: !!(config && config.enabled),
+      owner: config ? config.owner : '',
+      repo: config ? config.repo : '',
+      branch: config ? config.branch : 'main',
+      path: config ? config.path : 'data/state.json',
+      autoSync: config ? config.autoSync : true,
+      state: state,
+      dirty: dirty,
+      dirtyKeys: Object.keys(dirtyKeys),
+      lastSyncAt: lastSyncAt,
+      lastError: lastError,
+      conflictAt: conflictAt,
+      deviceId: deviceId,
+      syncing: syncing
+    };
+  }
+  function persistStatus() { writeJSON(STATUS_KEY, publicStatus()); }
+  function setState(next, error) {
+    state = next;
+    if (error !== undefined) lastError = error || '';
+    persistStatus();
+    emit();
+  }
+  function emit() {
+    var detail = publicStatus();
+    listeners.slice().forEach(function (fn) { try { fn(detail); } catch (e) {} });
+    try {
+      if (typeof document !== 'undefined' && document.dispatchEvent && typeof CustomEvent === 'function') {
+        document.dispatchEvent(new CustomEvent('mathbank-cloud-status', { detail: detail }));
+      }
+    } catch (e) {}
+  }
+  function onChange(fn) {
+    if (typeof fn === 'function') listeners.push(fn);
+    return function () { listeners = listeners.filter(function (x) { return x !== fn; }); };
+  }
+
+  function snapshot() {
+    return {
+      schemaVersion: 1,
+      updatedAt: Date.now(),
+      accounts: accounts,
+      userData: userData,
+      questions: questions,
+      pins: pins
+    };
+  }
+  function snapshotText() { return JSON.stringify(snapshot(), null, 2); }
+  function validateSnapshot(snap) {
+    if (!snap || typeof snap !== 'object') throw new Error('备份格式不正确');
+    if (snap.schemaVersion !== 1) throw new Error('备份版本不受支持');
+    if (!snap.accounts || !Array.isArray(snap.accounts.list)) throw new Error('备份缺少孩子账号');
+    if (!snap.userData || typeof snap.userData !== 'object' || Array.isArray(snap.userData)) throw new Error('备份缺少孩子数据');
+    if (!Array.isArray(snap.questions)) throw new Error('备份缺少题库');
+    if (!snap.pins || typeof snap.pins !== 'object') throw new Error('备份缺少后台口令');
+    return true;
+  }
+  function encodeBase64(text) {
+    if (typeof TextEncoder === 'function') {
+      var bytes = new TextEncoder().encode(text);
+      var binary = '';
+      for (var i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+      return btoa(binary);
+    }
+    return btoa(unescape(encodeURIComponent(text)));
+  }
+  function decodeBase64(text) {
+    var binary = atob(text);
+    var bytes = new Uint8Array(binary.length);
+    for (var i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+    if (typeof TextDecoder === 'function') return new TextDecoder().decode(bytes);
+    return decodeURIComponent(escape(String.fromCharCode.apply(null, bytes)));
+  }
+
+  function apiUrl(path) { return 'https://api.github.com/repos/' + config.owner + '/' + config.repo + '/' + path; }
+  function apiHeaders(extra) {
+    var h = {
+      'Accept': 'application/vnd.github+json',
+      'Authorization': 'Bearer ' + config.token,
+      'X-GitHub-Api-Version': '2022-11-28',
+      'User-Agent': 'mathbank-cloud-sync'
+    };
+    if (extra) Object.keys(extra).forEach(function (k) { h[k] = extra[k]; });
+    return h;
+  }
+  function encodedPath(p) { return p.split('/').map(encodeURIComponent).join('/'); }
+  function httpError(status, message) {
+    var err = new Error(message || ('GitHub 返回 HTTP ' + status));
+    err.httpStatus = status;
+    return err;
+  }
+  function fetchRemoteFile() {
+    var url = apiUrl('contents/' + encodedPath(config.path)) + '?ref=' + encodeURIComponent(config.branch);
+    return fetch(url, { headers: apiHeaders(), cache: 'no-store' }).then(function (res) {
+      if (res.status === 404) return { exists: false, sha: null, text: '' };
+      if (!res.ok) throw httpError(res.status, res.status === 401 || res.status === 403 ? '令牌无效或没有仓库读写权限' : '读取云端数据失败（HTTP ' + res.status + '）');
+      return res.json().then(function (meta) {
+        if (!meta || meta.type !== 'file') throw new Error('云端路径不是文件');
+        if (meta.content && meta.encoding === 'base64') {
+          return { exists: true, sha: meta.sha, size: meta.size || 0, text: decodeBase64(meta.content) };
+        }
+        if (meta.size > 1024 * 1024) {
+          return fetch(url, { headers: apiHeaders({ 'Accept': 'application/vnd.github.raw+json' }), cache: 'no-store' }).then(function (raw) {
+            if (!raw.ok) throw httpError(raw.status, '读取云端大文件失败（HTTP ' + raw.status + '）');
+            return raw.text().then(function (text) {
+              return { exists: true, sha: meta.sha, size: meta.size, text: text };
+            });
+          });
+        }
+        return { exists: true, sha: meta.sha, size: meta.size || 0, text: meta.content || '' };
+      });
+    });
+  }
+  function putRemoteFile(text, sha, targetPath, message) {
+    var data = {
+      message: message || ('Sync mathbank data ' + new Date().toISOString()),
+      content: encodeBase64(text),
+      branch: config.branch
+    };
+    if (sha) data.sha = sha;
+    return fetch(apiUrl('contents/' + encodedPath(targetPath || config.path)), {
+      method: 'PUT',
+      headers: apiHeaders({ 'Content-Type': 'application/json' }),
+      body: JSON.stringify(data)
+    }).then(function (res) {
+      return res.json().catch(function () { return {}; }).then(function (body) {
+        if (res.status === 409 || res.status === 422) {
+          var err = httpError(res.status, '云端数据已被其他设备修改，已保留双方版本');
+          err.conflict = true;
+          throw err;
+        }
+        if (!res.ok) throw httpError(res.status, (body && body.message) || ('写入云端失败（HTTP ' + res.status + '）'));
+        return body;
+      });
+    });
+  }
+
+  function applySnapshot(snap, fromRemote) {
+    validateSnapshot(snap);
+    applyingRemote = true;
+    try {
+      accounts = snap.accounts;
+      userData = snap.userData;
+      questions = snap.questions;
+      pins = snap.pins;
+      saveRaw(STORE_USERS, accounts);
+      saveRaw(STORE_USERDATA, userData);
+      saveRaw(STORE_Q, questions);
+      saveRaw(STORE_PIN, pins);
+      activeUser = accounts.list.find(function (u) { return u.id === accounts.activeId; }) || null;
+      slot = ensureUserSlot(activeUser ? activeUser.id : '__guest__');
+      progress = slot.progress;
+      settings = slot.settings;
+      pointStats = slot.pointStats;
+      studyLog = slot.studyLog;
+      rewards = slot.rewards;
+      teacherNotes = slot.teacherNotes;
+      session = null;
+      photoDrafts = [];
+    } finally {
+      applyingRemote = false;
+    }
+    if (!fromRemote) markDirty(STORE_USERS);
+    if (typeof render === 'function') render();
+  }
+  function applyRemote(remote) {
+    var snap = JSON.parse(remote.text);
+    applySnapshot(snap, true);
+    lastRemoteSha = remote.sha;
+    conflictAt = 0;
+    setState('synced', '');
+    return { pulled: true };
+  }
+  function saveConflict(localText, remoteSha) {
+    var dir = config.path.split('/').slice(0, -1).join('/');
+    var target = (dir ? dir + '/' : '') + 'conflicts/' + deviceId + '-' + Date.now() + '.json';
+    var snap = JSON.parse(localText);
+    snap._conflict = { remoteSha: remoteSha, deviceId: deviceId, createdAt: new Date().toISOString() };
+    return putRemoteFile(JSON.stringify(snap, null, 2), null, target, 'Keep local conflict copy ' + deviceId).then(function () {
+      conflictAt = Date.now();
+      setState('conflict', '检测到多设备冲突，本地与云端版本均已保留，请家长处理');
+      return { conflict: true, conflictPath: target };
+    });
+  }
+
+  function doSync(options) {
+    options = options || {};
+    var text = snapshotText();
+    var byteLength = typeof TextEncoder === 'function' ? new TextEncoder().encode(text).length : new Blob([text]).size;
+    if (byteLength > 25 * 1024 * 1024) {
+      return Promise.reject(new Error('数据超过 25MB，请先拆分照片或归档历史数据后再同步'));
+    }
+    setState('syncing', '');
+    return fetchRemoteFile().then(function (remote) {
+      var remoteChanged = remote.exists && lastRemoteSha && remote.sha !== lastRemoteSha;
+      if (remote.exists && !lastRemoteSha && !dirty && !options.force) return applyRemote(remote);
+      if (remoteChanged && !dirty && !options.force) return applyRemote(remote);
+      if (remoteChanged && dirty && !options.force) return saveConflict(text, remote.sha);
+      if (remote.exists && !dirty && lastRemoteSha === remote.sha && !options.force) {
+        setState('synced', '');
+        return { upToDate: true };
+      }
+      return putRemoteFile(text, remote.exists ? remote.sha : null, config.path).then(function (body) {
+        lastRemoteSha = body.content && body.content.sha ? body.content.sha : lastRemoteSha;
+        dirty = false;
+        dirtyKeys = {};
+        lastSyncAt = Date.now();
+        conflictAt = 0;
+        setState('synced', '');
+        return { uploaded: true, sha: lastRemoteSha };
+      });
+    });
+  }
+  function syncNow(options) {
+    if (!isConfigured()) return Promise.reject(new Error('请先配置 GitHub 仓库和令牌'));
+    if (currentSync) return currentSync;
+    if (syncTimer) { clearTimeout(syncTimer); syncTimer = null; }
+    syncing = true;
+    emit();
+    function finish() {
+      syncing = false;
+      currentSync = null;
+      persistStatus();
+      emit();
+      if (dirty && config && config.autoSync && state === 'offline') scheduleSync(60000);
+    }
+    currentSync = doSync(options).then(function (result) {
+      finish();
+      return result;
+    }, function (err) {
+      var status = err.httpStatus;
+      if (status === 401 || status === 403) {
+        setState('auth-error', '令牌无效或权限不足，请重新配置');
+      } else if (err.conflict) {
+        setState('conflict', err.message);
+      } else if (!status || status >= 500 || err.name === 'TypeError') {
+        setState('offline', '网络不可用，数据已保存在本机，联网后会自动重试');
+      } else {
+        setState('error', err.message || '同步失败');
+      }
+      finish();
+      throw err;
+    });
+    return currentSync;
+  }
+
+  function pullFromRemote(options) {
+    options = options || {};
+    if (!isConfigured()) return Promise.reject(new Error('请先配置 GitHub 仓库和令牌'));
+    if (dirty && !options.force) return Promise.reject(new Error('本机有未上传的修改，请先同步或强制拉取'));
+    setState('syncing', '');
+    return fetchRemoteFile().then(function (remote) {
+      if (!remote.exists) throw httpError(404, '云端还没有数据，请先在原设备上上传本地数据');
+      return applyRemote(remote);
+    }).catch(function (err) {
+      if (err.httpStatus === 401 || err.httpStatus === 403) setState('auth-error', '令牌无效或权限不足，请重新配置');
+      else if (!err.httpStatus || err.name === 'TypeError') setState('offline', '网络不可用，请联网后重试');
+      else setState('error', err.message || '拉取失败');
+      throw err;
+    });
+  }
+
+  function markDirty(key) {
+    if (booting || applyingRemote || !isConfigured()) return;
+    var wasDirty = dirty;
+    dirty = true;
+    if (key) dirtyKeys[key] = true;
+    if (!wasDirty) {
+      lastError = '';
+      setState('pending', '');
+    } else {
+      persistStatus();
+    }
+    scheduleSync();
+  }
+  function scheduleSync(delay) {
+    if (!isConfigured() || !config.autoSync || !dirty || syncing) return;
+    if (syncTimer) clearTimeout(syncTimer);
+    syncTimer = setTimeout(function () {
+      syncTimer = null;
+      syncNow().catch(function () {});
+    }, delay || config.debounceMs || 30000);
+  }
+  function configure(next) {
+    var merged = cleanConfig(Object.assign({}, config || DEFAULT_CONFIG, next || {}));
+    if (!/^[A-Za-z0-9_.-]+$/.test(merged.owner) || !/^[A-Za-z0-9_.-]+$/.test(merged.repo)) {
+      return Promise.reject(new Error('GitHub 用户名或仓库名格式不正确'));
+    }
+    if (!merged.token) return Promise.reject(new Error('请填写 GitHub 令牌'));
+    config = merged;
+    writeJSON(CONFIG_KEY, config);
+    try { localStorage.setItem(INIT_KEY, '1'); } catch (e) {}
+    persistStatus();
+    emit();
+    return Promise.resolve(publicStatus());
+  }
+  function clearConfig() {
+    config = null;
+    dirty = false;
+    dirtyKeys = {};
+    lastRemoteSha = null;
+    lastError = '';
+    try { localStorage.removeItem(CONFIG_KEY); } catch (e) {}
+    setState('idle', '');
+    return publicStatus();
+  }
+  function exportSnapshot() {
+    var d = new Date();
+    function p(n) { return String(n).padStart(2, '0'); }
+    var name = 'mathbank-backup-' + d.getFullYear() + p(d.getMonth() + 1) + p(d.getDate()) + '-' + p(d.getHours()) + p(d.getMinutes()) + '.json';
+    downloadText(name, snapshotText(), 'application/json;charset=utf-8');
+    return name;
+  }
+  function restoreSnapshot(snap, options) {
+    validateSnapshot(snap);
+    applySnapshot(snap, false);
+    if (isConfigured()) {
+      setState('pending', '已从备份恢复，等待上传');
+      scheduleSync();
+    }
+    return publicStatus();
+  }
+  function bootstrap() {
+    booting = false;
+    persistStatus();
+    if (!isConfigured()) return;
+    var initialized = false;
+    try { initialized = localStorage.getItem(INIT_KEY) === '1'; } catch (e) {}
+    if (!initialized) {
+      pullFromRemote().catch(function () {});
+    } else if (dirty) {
+      scheduleSync();
+    }
+    try {
+      if (typeof window !== 'undefined' && window.addEventListener) {
+        window.addEventListener('online', function () { if (dirty) syncNow().catch(function () {}); });
+      }
+      if (typeof document !== 'undefined' && document.addEventListener) {
+        document.addEventListener('visibilitychange', function () {
+          if (document.hidden && dirty && isConfigured()) syncNow().catch(function () {});
+        });
+      }
+    } catch (e) {}
+  }
+
+  window.MathBankCloud = {
+    configure: configure,
+    clearConfig: clearConfig,
+    syncNow: syncNow,
+    pullFromRemote: pullFromRemote,
+    markDirty: markDirty,
+    snapshot: snapshot,
+    exportSnapshot: exportSnapshot,
+    restoreSnapshot: restoreSnapshot,
+    status: publicStatus,
+    onChange: onChange,
+    bootstrap: bootstrap
+  };
+})();
+
 /* 初中数学刷题库 · 本地单机版逻辑 */
 /* 初中数学刷题库 · 本地单机版逻辑（多孩子账号版） */
 var STORE_Q = 'mathbank_questions_v1';
@@ -137,6 +571,7 @@ function load(key, fallback) {
 }
 function saveRaw(key, value) {
   try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { toast('保存失败：本地存储空间不足'); }
+  if (window.MathBankCloud && window.MathBankCloud.markDirty) window.MathBankCloud.markDirty(key);
 }
 var USER_KEY_FIELDS = {};
 USER_KEY_FIELDS[STORE_P] = 'progress';
@@ -1897,3 +2332,4 @@ if ('serviceWorker' in navigator && window.location && window.location.protocol 
 ensureDefaultChild();
 save(STORE_Q, questions);
 render();
+if (window.MathBankCloud && window.MathBankCloud.bootstrap) window.MathBankCloud.bootstrap();
