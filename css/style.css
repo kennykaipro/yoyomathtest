@@ -306,6 +306,9 @@ input.has-value, textarea.has-value { border-color: var(--primary); background: 
 .photo-thumb { width: 72px; height: 72px; object-fit: cover; border-radius: 9px; border: 1px solid var(--line); background: var(--surface-2); }
 .q-photo { display: block; max-width: 100%; max-height: 320px; border: 1px solid var(--line); border-radius: 10px; margin: 10px 0; }
 .photo-note { font-size: 12px; color: var(--muted); margin-top: 8px; }
+.camera-box { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
+.camera-preview { display: block; width: 100%; max-height: 380px; border-radius: 10px; background: #1c2333; object-fit: contain; }
+.camera-notice { margin-top: 10px; }
 
 .avatar-wrap { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
 .avatar-stage {
