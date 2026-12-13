@@ -1,0 +1,1899 @@
+/* 初中数学刷题库 · 本地单机版逻辑 */
+/* 初中数学刷题库 · 本地单机版逻辑（多孩子账号版） */
+var STORE_Q = 'mathbank_questions_v1';
+var STORE_P = 'mathbank_progress_v1';
+var STORE_S = 'mathbank_settings_v1';
+var STORE_PT = 'mathbank_points_v1';
+var STORE_LOG = 'mathbank_log_v1';
+var STORE_ROLE = 'mathbank_role_v1';
+var STORE_REWARDS = 'mathbank_rewards_v1';
+var STORE_NOTES = 'mathbank_notes_v1';
+var STORE_PIN = 'mathbank_pins_v1';
+var STORE_USERS = 'mathbank_users_v1';
+var STORE_USERDATA = 'mathbank_userdata_v1';
+
+var PAGE_TITLE = {
+  home: '学习面板', practice: '刷题中心', photo: '拍照录错题', wrong: '错题本',
+  knowledge: '知识点图谱', target: '常错题定向测试', key: '期中期末重点复习', archive: '复习档案',
+  duel: '同桌竞技', rewards: '我的小铺', parent: '家长看板', teacher: '老师看板',
+  stats: '学习数据', bank: '题库管理', guide: '规划说明'
+};
+
+function hashPass(s) {
+  var h = 5381;
+  s = String(s || '');
+  for (var i = 0; i < s.length; i++) h = ((h << 5) + h) ^ s.charCodeAt(i);
+  return 'h' + (h >>> 0).toString(36);
+}
+function newUid() {
+  return 'u' + Date.now().toString(36) + Math.floor(Math.random() * 10000).toString(36);
+}
+function defaultSlot() {
+  return {
+    progress: {},
+    settings: { grades: GRADES.map(function (g) { return g.id; }), dailyGoal: 20 },
+    pointStats: {},
+    studyLog: [],
+    rewards: { points: 0, owned: [], equipped: { bg: '', hat: '', badge: '' }, history: [] },
+    teacherNotes: {}
+  };
+}
+function ensureUserSlot(uid) {
+  if (!userData[uid]) userData[uid] = defaultSlot();
+  var s = userData[uid];
+  if (!s.settings) s.settings = defaultSlot().settings;
+  if (!s.rewards) s.rewards = defaultSlot().rewards;
+  if (!s.progress) s.progress = {};
+  if (!s.pointStats) s.pointStats = {};
+  if (!Array.isArray(s.studyLog)) s.studyLog = [];
+  if (!s.teacherNotes) s.teacherNotes = {};
+  s.rewards.equipped = s.rewards.equipped || { bg: '', hat: '', badge: '' };
+  s.rewards.owned = s.rewards.owned || [];
+  s.rewards.history = s.rewards.history || [];
+  return s;
+}
+function persistSlot() { saveRaw(STORE_USERDATA, userData); }
+
+var accounts = load(STORE_USERS, null);
+var userData = load(STORE_USERDATA, {});
+var pins = load(STORE_PIN, null);
+var legacySettings = load(STORE_S, null);
+var migratedUid = null;
+
+if (!pins) pins = (legacySettings && legacySettings.pins) || { parent: '1234', teacher: '5678' };
+saveRaw(STORE_PIN, pins);
+
+if (!accounts || !Array.isArray(accounts.list)) {
+  accounts = { list: [], activeId: null };
+  var hadOld = false;
+  [STORE_P, STORE_PT, STORE_LOG, STORE_REWARDS, STORE_NOTES, STORE_S].forEach(function (k) {
+    try { if (localStorage.getItem(k) !== null) hadOld = true; } catch (e) {}
+  });
+  if (hadOld) {
+    migratedUid = newUid();
+    accounts.list.push({ id: migratedUid, name: '默认孩子', username: 'default', pass: hashPass('123456'), createdAt: Date.now() });
+    accounts.activeId = migratedUid;
+    userData[migratedUid] = {
+      progress: load(STORE_P, {}),
+      settings: legacySettings || defaultSlot().settings,
+      pointStats: load(STORE_PT, {}),
+      studyLog: load(STORE_LOG, []),
+      rewards: load(STORE_REWARDS, defaultSlot().rewards),
+      teacherNotes: load(STORE_NOTES, {})
+    };
+    delete userData[migratedUid].settings.pins;
+  }
+  saveRaw(STORE_USERS, accounts);
+}
+
+var questions = load(STORE_Q, null);
+if (!questions || !questions.length) questions = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS));
+if (migratedUid) questions.forEach(function (q) { if (q.type === 'image' && !q.ownerId) q.ownerId = migratedUid; });
+
+var activeUser = accounts.list.find(function (u) { return u.id === accounts.activeId; }) || null;
+var slot = ensureUserSlot(activeUser ? activeUser.id : '__guest__');
+
+var progress = slot.progress;
+var settings = slot.settings;
+var pointStats = slot.pointStats;
+var studyLog = slot.studyLog;
+var rewards = slot.rewards;
+var teacherNotes = slot.teacherNotes;
+var photoDrafts = [];
+var currentPage = 'home';
+var session = null;
+var role = activeUser ? load(STORE_ROLE, 'child') : 'child';
+
+var SHOP_ITEMS = [
+  { id: 'bg-sky', cat: 'bg', name: '晴空蓝', desc: '清爽的开始', price: 0, color: '#dcecff' },
+  { id: 'bg-sakura', cat: 'bg', name: '樱花粉', desc: '甜甜的好心情', price: 30, color: '#ffe3ee' },
+  { id: 'bg-mint', cat: 'bg', name: '薄荷绿', desc: '安静专注一点', price: 40, color: '#dcf5e9' },
+  { id: 'bg-star', cat: 'bg', name: '星夜蓝', desc: '像夜晚的星空', price: 60, color: '#2f3a6b' },
+  { id: 'hat-bow', cat: 'hat', name: '蝴蝶结', desc: '小小的仪式感', price: 20 },
+  { id: 'hat-beret', cat: 'hat', name: '贝雷帽', desc: '今天也很文艺', price: 35 },
+  { id: 'hat-clip', cat: 'hat', name: '星星发夹', desc: '闪一点点光', price: 45 },
+  { id: 'hat-crown', cat: 'hat', name: '小皇冠', desc: '给努力的自己', price: 90 },
+  { id: 'badge-star', cat: 'badge', name: '进步星', desc: '每次进步都算数', price: 20 },
+  { id: 'badge-keep', cat: 'badge', name: '坚持者', desc: '连续努力的证明', price: 40 },
+  { id: 'badge-hero', cat: 'badge', name: '错题克星', desc: '把错题一个个打败', price: 70 },
+  { id: 'badge-math', cat: 'badge', name: '数学小达人', desc: '闪闪发光的成就', price: 100 }
+];
+var CHEERS = [
+  '又往前走了一小步，真的很棒。',
+  '今天的努力，会变成明天的底气。',
+  '错题不是拦路虎，是升级的小关卡。',
+  '你已经比昨天的自己更厉害啦。',
+  '慢慢来，稳稳赢，你一直在进步。',
+  '认真做完这一轮，就是今天的胜利。',
+  '别急，聪明的人也会慢慢积累。',
+  '再坚持一下，你喜欢的样子正在长出来。'
+];
+
+function load(key, fallback) {
+  try {
+    var raw = localStorage.getItem(key);
+    return raw === null ? fallback : JSON.parse(raw);
+  } catch (e) { return fallback; }
+}
+function saveRaw(key, value) {
+  try { localStorage.setItem(key, JSON.stringify(value)); } catch (e) { toast('保存失败：本地存储空间不足'); }
+}
+var USER_KEY_FIELDS = {};
+USER_KEY_FIELDS[STORE_P] = 'progress';
+USER_KEY_FIELDS[STORE_S] = 'settings';
+USER_KEY_FIELDS[STORE_PT] = 'pointStats';
+USER_KEY_FIELDS[STORE_LOG] = 'studyLog';
+USER_KEY_FIELDS[STORE_REWARDS] = 'rewards';
+USER_KEY_FIELDS[STORE_NOTES] = 'teacherNotes';
+function save(key, value) {
+  var field = USER_KEY_FIELDS[key];
+  if (field && slot) { slot[field] = value; persistSlot(); return; }
+  saveRaw(key, value);
+}
+function downloadText(filename, text, mime) {
+  try {
+    var blob = new Blob([text], { type: mime || 'text/plain;charset=utf-8' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = filename;
+    if (document.body && document.body.appendChild) document.body.appendChild(a);
+    a.click();
+    setTimeout(function () {
+      try { if (a.parentNode) a.parentNode.removeChild(a); URL.revokeObjectURL(a.href); } catch (e) {}
+    }, 1000);
+  } catch (e) { toast('导出失败：浏览器不支持下载'); }
+}
+function addPointsToCtx(ctx, n, reason) {
+  ctx.rewards.points = Math.max(0, (ctx.rewards.points || 0) + n);
+  ctx.rewards.history = ctx.rewards.history || [];
+  ctx.rewards.history.unshift({ n: n, reason: reason, time: Date.now() });
+  ctx.rewards.history = ctx.rewards.history.slice(0, 50);
+  persistSlot();
+  if (activeUser && ctx.uid === activeUser.id) {
+    var pill = document.getElementById('pointsPill');
+    if (pill) pill.textContent = '积分 ' + ctx.rewards.points;
+  }
+}
+function esc(s) {
+  return String(s === undefined || s === null ? '' : s)
+    .replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+}
+function toast(msg) {
+  var el = document.getElementById('toast');
+  el.textContent = msg;
+  el.classList.add('show');
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(function () { el.classList.remove('show'); }, 2300);
+}
+function chapterOf(q) {
+  return CHAPTERS.find(function (c) { return c.id === q.chapterId; }) || { id: q.chapterId, grade: '', name: q.chapterId };
+}
+function gradeOf(q) { return chapterOf(q).grade; }
+function gradeName(gid) {
+  var g = GRADES.find(function (x) { return x.id === gid; });
+  return g ? g.name : gid;
+}
+function activeQuestions() {
+  return questions.filter(function (q) {
+    if (settings.grades.indexOf(gradeOf(q)) === -1) return false;
+    if (q.ownerId && (!activeUser || q.ownerId !== activeUser.id)) return false;
+    return true;
+  });
+}
+function recOf(qid) {
+  return progress[qid] || { wrong: 0, right: 0, streak: 0, mastered: false, lastWrong: 0, lastRight: 0 };
+}
+function isWrong(q) { var r = recOf(q.id); return r.wrong > 0 && !r.mastered; }
+function isKey(q) { var r = recOf(q.id); return !!((r.wrong >= 2 || r.starred) && !r.mastered); }
+function wrongList() {
+  return activeQuestions().filter(isWrong).sort(function (a, b) { return recOf(b.id).wrong - recOf(a.id).wrong; });
+}
+function keyList() {
+  return activeQuestions().filter(isKey).sort(function (a, b) { return recOf(b.id).wrong - recOf(a.id).wrong; });
+}
+function masteredList() {
+  return activeQuestions().filter(function (q) { return recOf(q.id).mastered; });
+}
+function childNameById(uid) {
+  var u = accounts.list.find(function (x) { return x.id === uid; });
+  return u ? u.name : '宝贝';
+}
+function childCtx(uid) {
+  var s = ensureUserSlot(uid);
+  return {
+    uid: uid, name: childNameById(uid), slot: s, progress: s.progress,
+    settings: s.settings, pointStats: s.pointStats, studyLog: s.studyLog,
+    rewards: s.rewards, teacherNotes: s.teacherNotes
+  };
+}
+function dashboardCtx() {
+  var uid = (viewUid && userData[viewUid]) ? viewUid : (activeUser ? activeUser.id : '__guest__');
+  return childCtx(uid);
+}
+function questionsForCtx(ctx) {
+  return questions.filter(function (q) {
+    if (ctx.settings.grades.indexOf(gradeOf(q)) === -1) return false;
+    if (q.ownerId && q.ownerId !== ctx.uid) return false;
+    return true;
+  });
+}
+function recInCtx(ctx, qid) {
+  return ctx.progress[qid] || { wrong: 0, right: 0, streak: 0, mastered: false, lastWrong: 0, lastRight: 0 };
+}
+function wrongListForCtx(ctx) {
+  return questionsForCtx(ctx).filter(function (q) {
+    var r = recInCtx(ctx, q.id);
+    return r.wrong > 0 && !r.mastered;
+  }).sort(function (a, b) { return recInCtx(ctx, b.id).wrong - recInCtx(ctx, a.id).wrong; });
+}
+function ctxStats(ctx) {
+  var pool = questionsForCtx(ctx);
+  var total = 0, correct = 0, wrongQs = [], keyQs = [], photo = 0, mastered = 0;
+  pool.forEach(function (q) {
+    var r = recInCtx(ctx, q.id);
+    total += (r.right || 0) + (r.wrong || 0);
+    correct += r.right || 0;
+    if (r.wrong > 0 && !r.mastered) wrongQs.push(q);
+    if ((r.wrong >= 2 || r.starred) && !r.mastered) keyQs.push(q);
+    if (q.type === 'image') photo++;
+    if (r.mastered) mastered++;
+  });
+  var today = new Date().toDateString();
+  var todayCount = ctx.studyLog.filter(function (x) { return new Date(x.time).toDateString() === today; }).length;
+  var last7 = [];
+  for (var i = 6; i >= 0; i--) {
+    var d = new Date(); d.setHours(0, 0, 0, 0); d.setDate(d.getDate() - i);
+    var key = d.toDateString();
+    last7.push({ label: (d.getMonth() + 1) + '/' + d.getDate(), count: ctx.studyLog.filter(function (x) { return new Date(x.time).toDateString() === key; }).length });
+  }
+  var lastTime = ctx.studyLog.length ? ctx.studyLog[ctx.studyLog.length - 1].time : 0;
+  return {
+    name: ctx.name, pool: pool, total: total, correct: correct, today: todayCount,
+    accuracy: total ? Math.round(correct / total * 100) : 0,
+    wrong: wrongQs, key: keyQs, photo: photo, mastered: mastered,
+    last7: last7, lastTime: lastTime, points: ctx.rewards.points || 0
+  };
+}
+function pointOf(q) { return q.point || '未分类'; }
+function normalizeAnswer(s) {
+  return String(s === undefined || s === null ? '' : s).trim().toLowerCase()
+    .replace(/\s+/g, '').replace(/[，]/g, ',').replace(/。/g, '').replace(/．/g, '.');
+}
+function answerMatches(input, answer) {
+  var a = normalizeAnswer(input);
+  var opts = String(answer).split(/[\/或、;；]/);
+  return opts.some(function (o) { return normalizeAnswer(o) === a; });
+}
+function shuffle(arr) {
+  var a = arr.slice();
+  for (var i = a.length - 1; i > 0; i--) {
+    var j = Math.floor(Math.random() * (i + 1));
+    var t = a[i]; a[i] = a[j]; a[j] = t;
+  }
+  return a;
+}
+function diffLabel(d) { return ['', '基础', '提升', '挑战'][d] || '基础'; }
+function dateStr(ts) {
+  if (!ts) return '—';
+  var d = new Date(ts);
+  return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
+}
+function addPoints(n, reason) {
+  rewards.points = Math.max(0, (rewards.points || 0) + n);
+  rewards.history = rewards.history || [];
+  rewards.history.unshift({ n: n, reason: reason, time: Date.now() });
+  rewards.history = rewards.history.slice(0, 50);
+  save(STORE_REWARDS, rewards);
+  var pill = document.getElementById('pointsPill');
+  if (pill) pill.textContent = '积分 ' + rewards.points;
+}
+function cheer(text) {
+  return '<div class="cheer"><div class="cheer-title">给自己点个赞</div>' + esc(text || CHEERS[Math.floor(Math.random() * CHEERS.length)]) + '</div>';
+}
+
+/* ---------- 顶栏孩子切换 ---------- */
+var kidMenuOpen = false;
+var kidForm = null;
+var viewUid = null;
+var wrongFilter = {
+  grade: 'all', chapter: 'all', point: 'all', type: 'all', minWrong: '1',
+  onlyKey: false, onlyStar: false, onlyPhoto: false, keyword: '', sort: 'wrong', withAnswer: false
+};
+var mapView = { scope: 'all', limit: '12', selected: null };
+function currentName() {
+  return activeUser ? activeUser.name : '宝贝';
+}
+function ensureDefaultChild() {
+  if (!accounts.list.length) {
+    var u = { id: newUid(), name: '宝贝', createdAt: Date.now() };
+    accounts.list.push(u);
+    accounts.activeId = u.id;
+    saveRaw(STORE_USERS, accounts);
+  }
+  if (!activeUser) {
+    activeUser = accounts.list.find(function (x) { return x.id === accounts.activeId; }) || accounts.list[0];
+    accounts.activeId = activeUser.id;
+    saveRaw(STORE_USERS, accounts);
+  }
+  slot = ensureUserSlot(activeUser.id);
+  persistSlot();
+  progress = slot.progress; settings = slot.settings; pointStats = slot.pointStats;
+  studyLog = slot.studyLog; rewards = slot.rewards; teacherNotes = slot.teacherNotes;
+}
+function switchChild(uid) {
+  var u = accounts.list.find(function (x) { return x.id === uid; });
+  if (!u) return;
+  kidForm = null;
+  if (activeUser && u.id === activeUser.id) { kidMenuOpen = false; renderKidSwitcher(); return; }
+  activeUser = u;
+  accounts.activeId = u.id;
+  viewUid = u.id;
+  saveRaw(STORE_USERS, accounts);
+  slot = ensureUserSlot(u.id);
+  persistSlot();
+  progress = slot.progress; settings = slot.settings; pointStats = slot.pointStats;
+  studyLog = slot.studyLog; rewards = slot.rewards; teacherNotes = slot.teacherNotes;
+  session = null; photoDrafts = []; kidMenuOpen = false;
+  currentPage = role === 'parent' ? 'parent' : (role === 'teacher' ? 'teacher' : 'home');
+  render();
+  toast('已切换到 ' + u.name);
+}
+function focusKidInput() {
+  var inp = document.getElementById('kidNameInput');
+  if (inp && inp.focus) inp.focus();
+}
+function addChild() {
+  kidForm = { mode: 'add', value: '' };
+  kidMenuOpen = true;
+  renderKidSwitcher();
+  focusKidInput();
+}
+function startRename(uid) {
+  var u = accounts.list.find(function (x) { return x.id === uid; });
+  if (!u) return;
+  kidForm = { mode: 'rename', uid: uid, value: u.name };
+  kidMenuOpen = true;
+  renderKidSwitcher();
+  focusKidInput();
+}
+function cancelKidForm() { kidForm = null; renderKidSwitcher(); }
+function saveKidForm() {
+  if (!kidForm) return;
+  var name = String(kidForm.value || '').trim().slice(0, 16);
+  if (!name) { toast('请输入孩子名字'); return; }
+  if (kidForm.mode === 'add') {
+    var u = { id: newUid(), name: name, createdAt: Date.now() };
+    accounts.list.push(u);
+    saveRaw(STORE_USERS, accounts);
+    kidForm = null;
+    switchChild(u.id);
+    toast('已添加孩子：' + name);
+  } else {
+    var target = accounts.list.find(function (x) { return x.id === kidForm.uid; });
+    if (!target) { kidForm = null; renderKidSwitcher(); return; }
+    target.name = name;
+    saveRaw(STORE_USERS, accounts);
+    kidForm = null;
+    kidMenuOpen = false;
+    render();
+    toast('名字已更新为：' + name);
+  }
+}
+function renderKidSwitcher() {
+  var box = document.getElementById('kidSwitcher');
+  if (!box) return;
+  var open = !!kidMenuOpen;
+  var cur = currentName();
+  var html = '<button class="kid-trigger" data-act="kid-toggle">' +
+    '<span class="kid-avatar">' + esc(cur.charAt(0)) + '</span>' +
+    '<span class="kid-name">' + esc(cur) + '</span>' +
+    '<span class="kid-caret">' + (open ? '▴' : '▾') + '</span></button>';
+  if (open) {
+    html += '<div class="kid-menu">' + accounts.list.map(function (u) {
+      var on = activeUser && u.id === activeUser.id;
+      if (kidForm && kidForm.mode === 'rename' && kidForm.uid === u.id) {
+        return '<div class="kid-form"><input type="text" id="kidNameInput" maxlength="16" value="' + esc(kidForm.value) + '">' +
+          '<div class="row"><button class="btn btn-sm btn-primary" data-act="kid-form-save">保存</button>' +
+          '<button class="btn btn-sm" data-act="kid-form-cancel">取消</button></div></div>';
+      }
+      return '<div class="kid-option' + (on ? ' on' : '') + '">' +
+        '<button class="kid-select" data-act="kid-select" data-id="' + esc(u.id) + '">' +
+        '<span class="kid-avatar sm">' + esc(u.name.charAt(0)) + '</span>' +
+        '<span class="kid-label">' + esc(u.name) + '</span>' +
+        (on ? '<span class="kid-check">✓</span>' : '') + '</button>' +
+        '<button class="kid-edit" data-act="kid-rename" data-id="' + esc(u.id) + '" title="修改名字">✎</button></div>';
+    }).join('');
+    if (kidForm && kidForm.mode === 'add') {
+      html += '<div class="kid-form"><input type="text" id="kidNameInput" maxlength="16" placeholder="输入孩子名字" value="' + esc(kidForm.value) + '">' +
+        '<div class="row"><button class="btn btn-sm btn-primary" data-act="kid-form-save">添加</button>' +
+        '<button class="btn btn-sm" data-act="kid-form-cancel">取消</button></div></div>';
+    } else {
+      html += '<button class="kid-add" data-act="kid-add">＋ 添加孩子</button>';
+    }
+    html += '</div>';
+  }
+  box.innerHTML = html;
+}
+
+function roleAllowed(page, r) {
+  var btn = document.querySelector('.nav-item[data-page="' + page + '"]');
+  if (!btn) return true;
+  return (btn.getAttribute('data-roles') || '').split(',').indexOf(r) !== -1;
+}
+function compressImage(file, maxSize, quality) {
+  return new Promise(function (resolve, reject) {
+    var reader = new FileReader();
+    reader.onerror = function () { reject(new Error('读取失败')); };
+    reader.onload = function () {
+      var img = new Image();
+      img.onerror = function () { reject(new Error('图片无法打开')); };
+      img.onload = function () {
+        var w = img.width, h = img.height;
+        var scale = Math.min(1, maxSize / Math.max(w, h));
+        var cw = Math.max(1, Math.round(w * scale)), chh = Math.max(1, Math.round(h * scale));
+        var canvas = document.createElement('canvas');
+        canvas.width = cw; canvas.height = chh;
+        var ctx2 = canvas.getContext('2d');
+        ctx2.fillStyle = '#fff';
+        ctx2.fillRect(0, 0, cw, chh);
+        ctx2.drawImage(img, 0, 0, cw, chh);
+        resolve(canvas.toDataURL('image/jpeg', quality));
+      };
+      img.src = reader.result;
+    };
+    reader.readAsDataURL(file);
+  });
+}
+function avatarSvg() {
+  var eq = rewards.equipped || {};
+  var bgItem = SHOP_ITEMS.find(function (i) { return i.id === eq.bg; });
+  var bg = bgItem ? bgItem.color : '#dcecff';
+  var hat = eq.hat || '', badge = eq.badge || '';
+  var hatSvg = '';
+  if (hat === 'hat-bow') {
+    hatSvg = '<path d="M60 42 Q44 28 46 48 Q48 62 64 52 Z" fill="#ff7a9c"/><path d="M92 42 Q108 28 106 48 Q104 62 88 52 Z" fill="#ff7a9c"/><circle cx="78" cy="47" r="6" fill="#e84e79"/>';
+  } else if (hat === 'hat-beret') {
+    hatSvg = '<path d="M48 46 Q78 18 108 46 Q90 58 48 46 Z" fill="#7a5fc9"/><circle cx="88" cy="30" r="5" fill="#7a5fc9"/>';
+  } else if (hat === 'hat-clip') {
+    hatSvg = '<path d="M96 42 l5 9 10 1 -8 7 2 10 -9-5 -9 5 2-10 -8-7 10-1 Z" fill="#ffc94a"/>';
+  } else if (hat === 'hat-crown') {
+    hatSvg = '<path d="M52 48 L56 26 L68 38 L78 20 L88 38 L100 26 L104 48 Z" fill="#f3c33d"/><rect x="52" y="46" width="52" height="8" rx="3" fill="#e0a91f"/>';
+  }
+  var badgeSvg = '';
+  if (badge) {
+    var b = SHOP_ITEMS.find(function (i) { return i.id === badge; });
+    badgeSvg = '<circle cx="132" cy="150" r="18" fill="#fff" stroke="#f3c33d" stroke-width="3"/><text x="132" y="156" text-anchor="middle" font-size="14" fill="#b7791f">' + esc(b ? b.name.charAt(0) : '星') + '</text>';
+  }
+  return '<svg viewBox="0 0 190 210" role="img" aria-label="我的形象">' +
+    '<rect x="0" y="0" width="190" height="210" rx="16" fill="' + esc(bg) + '"/>' +
+    '<circle cx="95" cy="82" r="40" fill="#4a3b3f"/>' +
+    '<circle cx="95" cy="90" r="34" fill="#ffd9c7"/>' +
+    '<path d="M55 88 Q50 54 95 52 Q140 54 135 88 Q120 68 95 68 Q70 68 55 88 Z" fill="#4a3b3f"/>' +
+    '<circle cx="83" cy="92" r="3" fill="#3d3436"/><circle cx="107" cy="92" r="3" fill="#3d3436"/>' +
+    '<path d="M88 105 Q95 111 102 105" fill="none" stroke="#d96b7d" stroke-width="2.5" stroke-linecap="round"/>' +
+    '<path d="M62 210 Q62 152 95 152 Q128 152 128 210 Z" fill="#7aa7f5"/>' +
+    '<path d="M95 152 L95 210" stroke="#5b87d6" stroke-width="2"/>' +
+    hatSvg + badgeSvg + '</svg>';
+}
+
+function renderGradeChips() {
+  var box = document.getElementById('gradeChips');
+  box.innerHTML = GRADES.map(function (g) {
+    return '<button class="chip ' + (settings.grades.indexOf(g.id) !== -1 ? 'on' : '') + '" data-grade="' + g.id + '">' + g.name.replace('年级', '') + '</button>';
+  }).join('');
+}
+function setPage(page) {
+  if (PAGE_TITLE[page]) currentPage = page;
+  render();
+  window.scrollTo(0, 0);
+}
+function render() {
+  if (!roleAllowed(currentPage, role)) currentPage = role === 'parent' ? 'parent' : (role === 'teacher' ? 'teacher' : 'home');
+  document.getElementById('pageTitle').textContent = PAGE_TITLE[currentPage] || '学习面板';
+  document.querySelectorAll('.nav-item[data-page]').forEach(function (b) {
+    var allowed = roleAllowed(b.getAttribute('data-page'), role);
+    b.hidden = !allowed;
+    b.classList.toggle('active', allowed && b.getAttribute('data-page') === currentPage);
+  });
+  document.querySelectorAll('#roleSwitch [data-role]').forEach(function (b) {
+    b.classList.toggle('on', b.getAttribute('data-role') === role);
+  });
+  var pill = document.getElementById('pointsPill');
+  if (pill) { pill.textContent = '积分 ' + (rewards.points || 0); pill.hidden = role !== 'child'; }
+  var footRole = document.getElementById('footRole');
+  if (footRole) footRole.textContent = '当前视图：' + ({ child: '孩子', parent: '家长', teacher: '老师' }[role] || role);
+  renderKidSwitcher();
+  document.getElementById('navWrong').textContent = wrongList().length;
+  document.getElementById('footCount').textContent = '题库 ' + activeQuestions().length + ' 题（共 ' + questions.length + ' 题）';
+  renderGradeChips();
+  var app = document.getElementById('app');
+  var html = '';
+  switch (currentPage) {
+    case 'home': html = pageHome(); break;
+    case 'practice': html = pagePractice(); break;
+    case 'wrong': html = pageWrong(); break;
+    case 'knowledge': html = pageKnowledge(); break;
+    case 'target': html = pageTarget(); break;
+    case 'key': html = pageKey(); break;
+    case 'archive': html = pageArchive(); break;
+    case 'stats': html = pageStats(); break;
+    case 'bank': html = pageBank(); break;
+    case 'photo': html = pagePhoto(); break;
+    case 'duel': html = pageDuel(); break;
+    case 'rewards': html = pageRewards(); break;
+    case 'parent': html = pageParent(); break;
+    case 'teacher': html = pageTeacher(); break;
+    case 'guide': html = pageGuide(); break;
+    case 'session': html = pageSession(); break;
+  }
+  app.innerHTML = html;
+}
+function metric(label, value, note, color) {
+  return '<div class="metric ' + (color || '') + '"><div class="metric-label">' + label + '</div><div class="metric-value">' + value + '</div><div class="metric-note">' + (note || '') + '</div></div>';
+}
+function pointBars(list, limit) {
+  var map = {};
+  list.forEach(function (q) { map[pointOf(q)] = (map[pointOf(q)] || 0) + recOf(q.id).wrong; });
+  var arr = Object.keys(map).map(function (k) { return [k, map[k]]; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, limit || 5);
+  if (!arr.length) return '<div class="empty small">暂无数据，先去刷几道题吧。</div>';
+  var max = arr[0][1];
+  return arr.map(function (x) {
+    return '<div class="bar-item"><span>' + esc(x[0]) + '</span><div class="bar-track"><i style="width:' + Math.round(x[1] / max * 100) + '%"></i></div><span class="bar-num">' + x[1] + ' 次</span></div>';
+  }).join('');
+}
+function pageHome() {
+  if (role === 'parent') return '<div class="card"><div class="card-head"><div><div class="card-title">家长视图</div><div class="card-sub">这里可以看到整体学习情况和错题照片</div></div><button class="btn btn-primary" data-act="goto-parent">进入家长看板</button></div>' + cheer('孩子的每一点进步，都值得被看见。') + '</div>';
+  if (role === 'teacher') return '<div class="card"><div class="card-head"><div><div class="card-title">老师视图</div><div class="card-sub">按知识点查看高频错题，方便课堂重点讲解</div></div><button class="btn btn-primary" data-act="goto-teacher">进入老师看板</button></div>' + cheer('把常错点讲透，提升会更明显。') + '</div>';
+  var pool = activeQuestions();
+  var totalAttempts = 0, correct = 0;
+  pool.forEach(function (q) { var r = recOf(q.id); totalAttempts += (r.right || 0) + (r.wrong || 0); correct += r.right || 0; });
+  var today = new Date().toDateString();
+  var todayCount = studyLog.filter(function (x) { return new Date(x.time).toDateString() === today; }).length;
+  var accuracy = totalAttempts ? Math.round(correct / totalAttempts * 100) : 0;
+  var goal = Math.min(100, Math.round(todayCount / (settings.dailyGoal || 20) * 100));
+  return '' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">今天也来进步一点点</div><div class="card-sub">当前已选 ' + settings.grades.length + ' 个年级 · 共 ' + pool.length + ' 道可用题</div></div><button class="btn btn-primary" data-act="goto-practice">开始刷题</button></div>' +
+    '<div class="grid grid-4">' +
+      metric('今日已刷', todayCount + ' 题', '目标 ' + (settings.dailyGoal || 20) + ' 题', 'blue') +
+      metric('累计正确率', accuracy + '%', '共 ' + totalAttempts + ' 次作答', 'green') +
+      metric('待复习错题', wrongList().length + ' 题', '其中高频 ' + keyList().length + ' 题', 'red') +
+      metric('已归档掌握', masteredList().length + ' 题', '连续答对后归入复习档案', 'amber') +
+    '</div>' +
+    '<div class="hr"></div><div class="small muted">今日目标进度</div><div class="progress-line" style="margin-top:8px"><i style="width:' + goal + '%"></i></div>' +
+    '</div>' +
+    '<div class="grid grid-2">' +
+      '<div class="card"><div class="card-head"><div class="card-title">快速入口</div></div>' +
+      '<div class="row"><button class="btn btn-primary" data-act="goto-practice">按章节刷题</button><button class="btn" data-act="goto-target">全部常错题测试</button><button class="btn" data-act="goto-knowledge">知识点图谱</button><button class="btn" data-act="goto-key">期中期末重点</button><button class="btn" data-act="goto-stats">查看学习数据</button></div>' +
+      '<div class="notice" style="margin-top:16px">学习闭环：刷题 → 错题自动收集 → 定向测试 → 连续答对归档 → 薄弱点回炉。错题达到 2 次会自动进入期中期末重点复习题库。</div>' +
+      '</div>' +
+      '<div class="card"><div class="card-head"><div class="card-title">最需要加强的知识点</div><span class="card-sub">按错误次数排序</span></div>' + pointBars(wrongList(), 5) + '</div>' +
+    '</div>';
+}
+function pagePractice() {
+  var pool = activeQuestions();
+  if (!pool.length) return '<div class="card empty"><div class="empty-title">当前没有可用题目</div>请在右上角勾选至少一个年级，或到题库管理导入题目。</div>';
+  var chapters = CHAPTERS.filter(function (c) { return settings.grades.indexOf(c.grade) !== -1; });
+  return '' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">刷题设置</div><div class="card-sub">按年级、章节、题型和难度自由组合</div></div></div>' +
+    '<div class="row">' +
+      '<label class="field">章节<select id="fChapter"><option value="all">全部章节</option>' + chapters.map(function (c) { return '<option value="' + c.id + '">' + c.name + '</option>'; }).join('') + '</select></label>' +
+      '<label class="field">题型<select id="fType"><option value="all">全部题型</option><option value="choice">选择题</option><option value="fill">填空题</option><option value="solve">解答题</option></select></label>' +
+      '<label class="field">难度<select id="fDiff"><option value="all">全部难度</option><option value="1">基础</option><option value="2">提升</option><option value="3">挑战</option></select></label>' +
+      '<label class="field">题量<select id="fCount"><option value="10">10 题</option><option value="20" selected>20 题</option><option value="30">30 题</option><option value="999">全部</option></select></label>' +
+      '<label class="field">顺序<select id="fOrder"><option value="random">随机</option><option value="seq">按章节顺序</option></select></label>' +
+    '</div>' +
+    '<div class="hr"></div><div class="row"><button class="btn btn-primary" data-act="start-practice">开始刷题</button><span class="card-sub">解答题采用自主判分：先对照答案，再选择“答对/答错”。</span></div>' +
+    '</div>';
+}
+
+function pagePhoto() {
+  var chapterOpts = CHAPTERS.filter(function (c) { return settings.grades.indexOf(c.grade) !== -1; });
+  return '' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">把试卷 / 作业错题拍进来</div><div class="card-sub">手机、iPad 可直接调用摄像头；电脑可拖拽图片或点击选择</div></div></div>' +
+      '<div class="drop-zone" id="dropZone"><div class="drop-zone-title">拖拽题目照片到这里</div><div>支持 JPG / PNG，自动压缩后保存在本机</div></div>' +
+      '<div class="row" style="margin-top:12px"><button class="btn btn-primary" data-act="take-photo">调用摄像头拍照</button><button class="btn" data-act="pick-photo">从相册 / 文件选择</button><input type="file" id="cameraInput" accept="image/*" capture="environment" style="display:none"><input type="file" id="photoInput" accept="image/*" multiple style="display:none"></div>' +
+      (photoDrafts.length ? '<div class="photo-thumbs">' + photoDrafts.map(function (d, i) { return '<div><img class="photo-thumb" src="' + esc(d.data) + '"><button class="btn btn-sm btn-danger" data-act="remove-photo" data-index="' + i + '">移除</button></div>'; }).join('') + '</div>' : '<div class="photo-note">还没有添加图片，先拍一张吧。</div>') +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div class="card-title">题目信息</div><span class="card-sub">这些信息帮助后续按年级、章节和知识点复习</span></div>' +
+      '<div class="row">' +
+        '<label class="field">年级<select id="pGrade">' + GRADES.filter(function (g) { return settings.grades.indexOf(g.id) !== -1; }).map(function (g) { return '<option value="' + g.id + '">' + g.name + '</option>'; }).join('') + '</select></label>' +
+        '<label class="field">章节<select id="pChapter">' + chapterOpts.map(function (c) { return '<option value="' + c.id + '">' + c.name + '</option>'; }).join('') + '</select></label>' +
+        '<label class="field">知识点<input type="text" id="pPoint" placeholder="例如：有理数混合运算"></label>' +
+        '<label class="field">错误次数<select id="pWrong"><option value="1">1 次</option><option value="2">2 次（进重点复习）</option><option value="3">3 次</option></select></label>' +
+      '</div>' +
+      '<div class="row" style="margin-top:12px">' +
+        '<label class="field" style="flex:1;min-width:200px">题目说明（可选）<input type="text" id="pStem" placeholder="例如：期中卷第12题，忘记变号"></label>' +
+        '<label class="field" style="flex:1;min-width:200px">参考答案（可选）<input type="text" id="pAnswer" placeholder="例如：x=3"></label>' +
+      '</div>' +
+      '<div class="field" style="width:100%;margin-top:12px">解析 / 提醒（可选）<textarea id="pAnalysis" placeholder="写给孩子或老师的提示"></textarea></div>' +
+      '<div class="row" style="margin-top:14px"><button class="btn btn-primary" data-act="save-photos"' + (photoDrafts.length ? '' : ' disabled') + '>保存到错题本并进入测试库</button><span class="card-sub">图片题在测试时需要自己对照答案判断对错。</span></div>' +
+    '</div>';
+}
+
+function pageDuel() {
+  var names = (rewards.duelNames || ['我', '同桌']);
+  return '<div class="card"><div class="card-head"><div><div class="card-title">同桌竞技</div><div class="card-sub">轮流答题比一比，轻松一点，也算认真练习</div></div></div>' +
+    cheer('今天想和谁一起闯关？给对手起个有趣的名字吧。') +
+    '<div class="row"><label class="field">我方名字<input type="text" id="duelA" value="' + esc(names[0]) + '"></label>' +
+    '<label class="field">同桌名字<input type="text" id="duelB" value="' + esc(names[1]) + '"></label>' +
+    '<label class="field">题源<select id="duelSource"><option value="wrong">常错题</option><option value="mixed">随机混合题</option></select></label>' +
+    '<label class="field">题量<select id="duelCount"><option value="6">6 题</option><option value="10" selected>10 题</option><option value="14">14 题</option></select></label></div>' +
+    '<div class="notice" style="margin-top:14px">竞技模式只记录双方得分，不写入正式错题本；正式错题请用“刷题中心”或“常错题定向测试”。</div>' +
+    '<div class="row" style="margin-top:14px"><button class="btn btn-primary" data-act="start-duel">开始对战</button></div>' +
+    '</div>';
+}
+
+function pageRewards() {
+  var cats = [{ id: 'bg', name: '背景' }, { id: 'hat', name: '发饰' }, { id: 'badge', name: '徽章' }];
+  return '<div class="card"><div class="card-head"><div><div class="card-title">我的小铺</div><div class="card-sub">用刷题赚来的积分，给自己的形象添点小装饰</div></div><div class="points-pill">可用积分 ' + (rewards.points || 0) + '</div></div>' +
+    cheer('努力有回报，今天也要把自己打扮得亮亮的。') +
+    '<div class="avatar-wrap"><div class="avatar-stage">' + avatarSvg() + '</div>' +
+    '<div style="flex:1;min-width:260px">' + cats.map(function (c) {
+      var items = SHOP_ITEMS.filter(function (i) { return i.cat === c.id; });
+      return '<div style="margin-bottom:14px"><div class="card-title">' + c.name + '</div><div class="shop-grid">' + items.map(function (i) {
+        var owned = (rewards.owned || []).indexOf(i.id) !== -1;
+        var on = (rewards.equipped || {})[c.id] === i.id;
+        var btn = on ? '<button class="btn btn-sm" disabled>使用中</button>' :
+          (owned ? '<button class="btn btn-sm btn-primary" data-act="equip" data-id="' + i.id + '">使用</button>' :
+            '<button class="btn btn-sm ' + (rewards.points >= i.price ? 'btn-green' : '') + '" data-act="buy" data-id="' + i.id + '">' + i.price + ' 积分兑换</button>');
+        return '<div class="shop-item ' + (on ? 'on' : '') + '"><div class="shop-swatch" style="background:' + esc(i.color || '#f0f3f9') + '">' + (c.id === 'bg' ? '' : (c.id === 'hat' ? '帽' : '章')) + '</div>' +
+          '<div class="shop-name">' + esc(i.name) + '</div><div class="shop-desc">' + esc(i.desc) + '</div><div class="shop-price">' + (owned ? '已拥有' : i.price + ' 积分') + '</div>' + btn + '</div>';
+      }).join('') + '</div></div>';
+    }).join('') + '</div></div></div>' +
+    '<div class="card"><div class="card-head"><div class="card-title">积分记录</div></div>' +
+    ((rewards.history || []).slice(0, 10).map(function (h) { return '<div class="stat-line"><span>' + esc(h.reason) + ' · ' + dateStr(h.time) + '</span><span>' + (h.n > 0 ? '+' : '') + h.n + '</span></div>'; }).join('') || '<div class="small muted">还没有积分记录，去刷几道题吧。</div>') +
+    '</div>';
+}
+
+function miniBars(last7) {
+  var max = Math.max.apply(null, last7.map(function (x) { return x.count; }).concat([1]));
+  return '<div class="day-bars">' + last7.map(function (x) {
+    return '<div class="day-bar"><div class="day-bar-track"><i style="height:' + Math.round(x.count / max * 100) + '%"></i></div><span>' + x.label + '</span></div>';
+  }).join('') + '</div>';
+}
+function pointBarsCtx(ctx, list, limit) {
+  var map = {};
+  list.forEach(function (q) { map[pointOf(q)] = (map[pointOf(q)] || 0) + recInCtx(ctx, q.id).wrong; });
+  var arr = Object.keys(map).map(function (k) { return [k, map[k]]; }).sort(function (a, b) { return b[1] - a[1]; }).slice(0, limit || 5);
+  if (!arr.length) return '<div class="empty small">暂无错题数据。</div>';
+  var max = arr[0][1];
+  return arr.map(function (x) {
+    return '<div class="bar-item"><span>' + esc(x[0]) + '</span><div class="bar-track"><i style="width:' + Math.round(x[1] / max * 100) + '%"></i></div><span class="bar-num">' + x[1] + ' 次</span></div>';
+  }).join('');
+}
+function recentRecords(ctx, limit) {
+  return ctx.studyLog.slice(-(limit || 15)).reverse().map(function (x) {
+    var q = questions.find(function (y) { return y.id === x.qid; });
+    return '<div class="stat-line"><span>' + dateStr(x.time) + ' · ' + esc(q ? pointOf(q) : x.qid) + '（' + (x.mode === 'target' ? '定向' : (x.mode === 'duel' ? '竞技' : '普通')) + '）</span>' +
+      '<span style="color:' + (x.correct ? 'var(--green)' : 'var(--red)') + '">' + (x.correct ? '答对' : '答错') + '</span></div>';
+  }).join('') || '<div class="small muted">暂无作答记录。</div>';
+}
+function childSelectHtml(ctx) {
+  return '<label class="field" style="min-width:150px">查看孩子<select id="dashChild" data-act="dash-child">' +
+    accounts.list.map(function (u) {
+      return '<option value="' + esc(u.id) + '"' + (u.id === ctx.uid ? ' selected' : '') + '>' + esc(u.name) + '</option>';
+    }).join('') + '</select></label>';
+}
+function pageParent() {
+  var ctx = dashboardCtx();
+  var st = ctxStats(ctx);
+  var grades = ctx.settings.grades.map(gradeName).join('、') || '—';
+  return '' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">家长看板 · ' + esc(st.name) + '</div><div class="card-sub">可切换查看每个孩子的学习情况，数据互不混淆</div></div>' + childSelectHtml(ctx) + '</div>' +
+      '<div class="grid grid-4">' +
+        metric('今日作答', st.today + ' 题', '目标 ' + (ctx.settings.dailyGoal || 20) + ' 题', 'blue') +
+        metric('累计正确率', st.accuracy + '%', st.total + ' 次作答', 'green') +
+        metric('待复习错题', st.wrong.length + ' 题', '照片题 ' + st.photo + ' 道', 'red') +
+        metric('重点复习', st.key.length + ' 题', '错≥2次或标记重点', 'amber') +
+      '</div>' +
+      '<div class="notice" style="margin-top:14px">这里展示的是所选孩子的独立数据。想看别的孩子，请用上方“查看孩子”切换；顶栏姓名切换只改变当前操作身份。</div>' +
+    '</div>' +
+    '<div class="grid grid-2">' +
+      '<div class="card"><div class="card-head"><div class="card-title">基本信息</div><span class="card-sub">孩子档案</span></div>' +
+        '<div class="stat-line"><span>姓名</span><span>' + esc(st.name) + '</span></div>' +
+        '<div class="stat-line"><span>建档时间</span><span>' + dateStr((accounts.list.find(function (u) { return u.id === ctx.uid; }) || {}).createdAt) + '</span></div>' +
+        '<div class="stat-line"><span>当前年级</span><span>' + esc(grades) + '</span></div>' +
+        '<div class="stat-line"><span>可用题目</span><span>' + st.pool.length + ' 题</span></div>' +
+        '<div class="stat-line"><span>已掌握 / 已归档</span><span>' + st.mastered + ' 题</span></div>' +
+        '<div class="stat-line"><span>当前积分</span><span>' + st.points + '</span></div>' +
+        '<div class="stat-line"><span>最近作答</span><span>' + dateStr(st.lastTime) + '</span></div>' +
+        '<div class="hr"></div><div class="row"><label class="field" style="min-width:150px">修改孩子名字<input type="text" id="dashRename" maxlength="16" value="' + esc(st.name) + '"></label>' +
+        '<button class="btn btn-primary" data-act="dash-rename">保存名字</button></div>' +
+      '</div>' +
+      '<div class="card"><div class="card-head"><div class="card-title">学习使用情况</div><span class="card-sub">近 7 天作答次数</span></div>' +
+        miniBars(st.last7) +
+        '<div class="hr"></div><div class="small muted">薄弱知识点（按错误次数）</div>' + pointBarsCtx(ctx, st.wrong, 5) +
+      '</div>' +
+    '</div>' +
+    '<div class="grid grid-2">' +
+      '<div class="card"><div class="card-head"><div class="card-title">学习记录</div><span class="card-sub">最近 15 条</span></div>' + recentRecords(ctx, 15) +
+        '<div class="hr"></div><div class="row"><button class="btn btn-sm" data-act="goto-stats">完整学习数据</button><button class="btn btn-sm" data-act="goto-wrong">查看错题本</button></div>' +
+      '</div>' +
+      '<div class="card"><div class="card-head"><div class="card-title">设置与权限</div></div>' +
+        '<div class="row"><label class="field">每日目标<input type="number" id="setGoal" min="1" max="200" value="' + (ctx.settings.dailyGoal || 20) + '"></label><button class="btn btn-primary" data-act="save-goal">保存目标</button></div>' +
+        '<div class="hr"></div><div class="row"><label class="field">家长密码<input type="text" id="pinParent" value="' + esc(pins.parent) + '"></label><label class="field">老师密码<input type="text" id="pinTeacher" value="' + esc(pins.teacher) + '"></label><button class="btn" data-act="save-pins">保存密码</button></div>' +
+        '<div class="hr"></div><button class="btn btn-green" data-act="parent-award">给 ' + esc(st.name) + ' 奖励 10 积分</button>' +
+        '<div class="small muted" style="margin-top:10px">口令仅用于本机视图保护，不是网络安全账号。</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">照片错题</div><span class="card-sub">试卷和作业拍进来的题都在这里</span></div><button class="btn btn-sm" data-act="goto-photo">继续录入</button></div>' +
+      (st.pool.filter(function (q) { return q.type === 'image'; }).map(function (q) { return questionItem(q, true, ctx); }).join('') || '<div class="empty small">还没有照片错题。</div>') +
+    '</div>';
+}
+
+function pageTeacher() {
+  var ctx = dashboardCtx();
+  var st = ctxStats(ctx);
+  var list = st.key.concat(st.wrong.filter(function (q) { return !((recInCtx(ctx, q.id).wrong >= 2 || recInCtx(ctx, q.id).starred) && !recInCtx(ctx, q.id).mastered); }));
+  var byPoint = {};
+  list.forEach(function (q) { var p = pointOf(q); (byPoint[p] = byPoint[p] || []).push(q); });
+  var points = Object.keys(byPoint);
+  var grades = ctx.settings.grades.map(gradeName).join('、') || '—';
+  return '<div class="card"><div class="card-head"><div><div class="card-title">老师看板 · ' + esc(st.name) + '</div><div class="card-sub">按知识点汇总常错题，便于课堂重点讲解</div></div>' + childSelectHtml(ctx) + '</div>' +
+    '<div class="grid grid-4">' +
+      metric('待关注知识点', points.length + ' 个', '按错误次数排序', 'blue') +
+      metric('重点题', st.key.length + ' 题', '错≥2次或标记重点', 'red') +
+      metric('照片题', st.photo + ' 题', '来自试卷 / 作业', 'amber') +
+      metric('累计正确率', st.accuracy + '%', st.total + ' 次作答', 'green') +
+    '</div></div>' +
+    '<div class="grid grid-2">' +
+      '<div class="card"><div class="card-head"><div class="card-title">学生基本信息</div></div>' +
+        '<div class="stat-line"><span>姓名</span><span>' + esc(st.name) + '</span></div>' +
+        '<div class="stat-line"><span>年级</span><span>' + esc(grades) + '</span></div>' +
+        '<div class="stat-line"><span>待复习错题</span><span>' + st.wrong.length + ' 题</span></div>' +
+        '<div class="stat-line"><span>已归档掌握</span><span>' + st.mastered + ' 题</span></div>' +
+        '<div class="stat-line"><span>最近作答</span><span>' + dateStr(st.lastTime) + '</span></div>' +
+        '<div class="hr"></div><button class="btn btn-sm" data-act="goto-wrong">打开错题管理</button>' +
+      '</div>' +
+      '<div class="card"><div class="card-head"><div class="card-title">学习使用情况</div></div>' + miniBars(st.last7) +
+        '<div class="hr"></div><div class="row"><button class="btn btn-sm" data-act="print">打印讲解清单</button><button class="btn btn-sm" data-act="wrong-export-html">导出复习卷</button></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div class="card-title">最近作答记录</div><span class="card-sub">最近 15 条</span></div>' + recentRecords(ctx, 15) + '</div>' +
+    (points.length ? points.map(function (p, i) {
+      return '<div class="card"><div class="card-head"><div class="card-title">' + esc(p) + ' · ' + byPoint[p].length + ' 题</div><span class="card-sub">累计错误 ' + byPoint[p].reduce(function (s, q) { return s + recInCtx(ctx, q.id).wrong; }, 0) + ' 次</span></div>' +
+        '<div class="field" style="width:100%">讲解建议<textarea class="note-area" id="note-' + i + '" placeholder="写下这个知识点的讲解重点或引导话术">' + esc(ctx.teacherNotes[p] || '') + '</textarea></div>' +
+        '<div class="row" style="margin-top:8px"><button class="btn btn-sm" data-act="save-note" data-point="' + esc(p) + '" data-index="' + i + '">保存建议</button></div>' +
+        '<div class="hr"></div>' + byPoint[p].map(function (q) { return questionItem(q, false, ctx); }).join('') + '</div>';
+    }).join('') : '<div class="card empty"><div class="empty-title">暂时没有错题</div>等孩子刷过题或上传照片后再来看。</div>');
+}
+
+function questionItem(q, showActions, ctx) {
+  var r = ctx ? recInCtx(ctx, q.id) : recOf(q.id);
+  var other = !!(ctx && activeUser && ctx.uid !== activeUser.id);
+  var tags = '<span class="tag blue">' + esc(gradeName(gradeOf(q))) + '</span><span class="tag">' + esc(chapterOf(q).name) + '</span>' +
+    '<span class="tag purple">' + esc(pointOf(q)) + '</span>' +
+    (r.starred ? '<span class="tag red">★ 重点</span>' : '') +
+    (r.wrong >= 2 ? '<span class="tag red">高频错 ' + r.wrong + ' 次</span>' : (r.wrong ? '<span class="tag amber">错 ' + r.wrong + ' 次</span>' : ''));
+  var actions = '';
+  if (showActions && other) {
+    actions = '<div class="small muted" style="margin-top:8px">正在查看其他孩子的记录；要修改请先从顶栏切换到该孩子。</div>';
+  } else if (showActions) {
+    actions = '<div class="list-actions"><button class="btn btn-sm btn-primary" data-act="redo" data-id="' + esc(q.id) + '">重做本题</button>' +
+      (r.starred ? '<button class="btn btn-sm" data-act="toggle-star" data-id="' + esc(q.id) + '">取消重点</button>' : '<button class="btn btn-sm btn-amber" data-act="toggle-star" data-id="' + esc(q.id) + '">★ 标记重点</button>') +
+      (r.mastered ? '<button class="btn btn-sm" data-act="unmaster" data-id="' + esc(q.id) + '">移出档案</button>' : '<button class="btn btn-sm btn-green" data-act="master" data-id="' + esc(q.id) + '">标记已掌握</button>') +
+      '<button class="btn btn-sm btn-danger" data-act="remove-rec" data-id="' + esc(q.id) + '">删除记录</button></div>';
+  }
+  var photo = q.type === 'image' && q.image ? '<div><img class="photo-thumb" src="' + esc(q.image) + '"> <a class="small" href="' + esc(q.image) + '" target="_blank" rel="noopener">查看原图</a></div>' : '';
+  return '<div class="list-item"><div class="list-meta">' + tags + '</div><div class="list-stem">' + esc(q.stem) + '</div>' + photo +
+    '<div class="small muted">正确答案：' + esc(q.answer || '（自行核对图片）') + ' · 上次错误：' + dateStr(r.lastWrong) + '</div>' + actions + '</div>';
+}
+function selectOpts(items, current) {
+  return items.map(function (x) {
+    var v = Array.isArray(x) ? x[0] : x;
+    var label = Array.isArray(x) ? x[1] : x;
+    return '<option value="' + esc(v) + '"' + (String(current) === String(v) ? ' selected' : '') + '>' + esc(label) + '</option>';
+  }).join('');
+}
+function wrongFiltered() {
+  var f = wrongFilter;
+  var kw = String(f.keyword || '').trim().toLowerCase();
+  var min = parseInt(f.minWrong, 10) || 1;
+  var list = wrongList().filter(function (q) {
+    var r = recOf(q.id);
+    if (f.grade !== 'all' && gradeOf(q) !== f.grade) return false;
+    if (f.chapter !== 'all' && q.chapterId !== f.chapter) return false;
+    if (f.point !== 'all' && pointOf(q) !== f.point) return false;
+    if (f.type !== 'all' && q.type !== f.type) return false;
+    if ((r.wrong || 0) < min) return false;
+    if (f.onlyKey && !isKey(q)) return false;
+    if (f.onlyStar && !r.starred) return false;
+    if (f.onlyPhoto && q.type !== 'image') return false;
+    if (kw && (String(q.stem || '') + ' ' + pointOf(q) + ' ' + String(q.answer || '') + ' ' + String(q.analysis || '')).toLowerCase().indexOf(kw) === -1) return false;
+    return true;
+  });
+  list.sort(function (a, b) {
+    var ra = recOf(a.id), rb = recOf(b.id);
+    if (f.sort === 'recent') return (rb.lastWrong || 0) - (ra.lastWrong || 0);
+    if (f.sort === 'point') return pointOf(a).localeCompare(pointOf(b), 'zh-CN');
+    return (rb.wrong || 0) - (ra.wrong || 0);
+  });
+  return list;
+}
+function wrongPaperBody(list, withAnswer) {
+  var name = currentName();
+  var time = new Date().toLocaleString('zh-CN', { hour12: false });
+  var head = '<div class="paper-head"><h1>错题复习卷</h1><div class="paper-meta">孩子：' + esc(name) + '　导出时间：' + esc(time) + '　共 ' + list.length + ' 题' +
+    (withAnswer ? '　（含答案解析）' : '　（答题卷，答案另存）') + '</div></div>';
+  var items = list.map(function (q, i) {
+    var r = recOf(q.id);
+    var typeName = { choice: '选择题', fill: '填空题', solve: '解答题', image: '图片题' }[q.type] || '题目';
+    var html = '<div class="paper-q"><div class="paper-title">' + (i + 1) + '. [' + esc(pointOf(q)) + '] ' + typeName +
+      '　错 ' + (r.wrong || 0) + ' 次' + (r.starred ? '　★重点' : '') + '</div>' +
+      '<div class="paper-stem">' + esc(q.stem || '（见题目图片）') + '</div>';
+    if (q.type === 'image' && q.image) html += '<img class="paper-img" src="' + esc(q.image) + '" alt="题目图片">';
+    if (q.type === 'choice' && q.options && q.options.length) {
+      html += '<div class="paper-options">' + q.options.map(function (o, j) {
+        return '<div>' + String.fromCharCode(65 + j) + '. ' + esc(o) + '</div>';
+      }).join('') + '</div>';
+    }
+    if (withAnswer) {
+      html += '<div class="paper-ans"><b>答案：</b>' + esc(q.answer || '（请对照图片）') + '<br><b>解析：</b>' + esc(q.analysis || '暂无解析') + '</div>';
+    } else {
+      html += '<div class="paper-blank">答：________________________________________________</div>';
+    }
+    return html + '</div>';
+  }).join('');
+  return head + items;
+}
+function wrongPaperHtml(list, withAnswer) {
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="UTF-8"><title>错题复习卷 · ' + esc(currentName()) + '</title>' +
+    '<style>body{font-family:"Microsoft YaHei",sans-serif;color:#1f2937;max-width:820px;margin:30px auto;padding:0 20px;line-height:1.7}' +
+    'h1{font-size:22px;text-align:center;margin:0 0 6px}.paper-meta{text-align:center;color:#6b7280;font-size:12px;margin-bottom:24px}' +
+    '.paper-q{border-top:1px dashed #d1d5db;padding:16px 0;page-break-inside:avoid}.paper-title{font-weight:600;font-size:14px;margin-bottom:8px}' +
+    '.paper-stem{white-space:pre-wrap;margin-bottom:8px}.paper-options{margin:6px 0 6px 18px}.paper-options div{margin:2px 0}' +
+    '.paper-img{max-width:100%;max-height:360px;display:block;margin:8px 0}.paper-ans{background:#f3f7ff;border-radius:8px;padding:10px;margin-top:10px;font-size:13px}' +
+    '.paper-blank{margin-top:12px;color:#9aa3b2}@media print{body{margin:0}}</style></head><body>' +
+    wrongPaperBody(list, withAnswer) + '</body></html>';
+}
+function exportWrong(list, format) {
+  if (!list.length) { toast('当前筛选没有错题'); return; }
+  var withAnswer = !!wrongFilter.withAnswer;
+  var stamp = new Date().toISOString().slice(0, 10);
+  if (format === 'json') {
+    var data = list.map(function (q) {
+      var r = recOf(q.id);
+      return {
+        id: q.id, chapterId: q.chapterId, type: q.type, point: pointOf(q), stem: q.stem,
+        options: q.options || null, answer: q.answer, analysis: q.analysis, image: q.image || null,
+        wrong: r.wrong || 0, right: r.right || 0, starred: !!r.starred, mastered: !!r.mastered,
+        lastWrong: r.lastWrong || 0
+      };
+    });
+    downloadText('错题-' + currentName() + '-' + stamp + '.json', JSON.stringify(data, null, 2), 'application/json;charset=utf-8');
+    toast('已导出 ' + list.length + ' 道错题（JSON）');
+  } else {
+    downloadText('错题复习卷-' + currentName() + '-' + stamp + '.html', wrongPaperHtml(list, withAnswer), 'text/html;charset=utf-8');
+    toast('已导出复习卷，可用浏览器打开并打印');
+  }
+}
+function printWrong() {
+  var list = wrongFiltered();
+  if (!list.length) { toast('当前筛选没有错题'); return; }
+  var area = document.getElementById('printArea');
+  if (!area) { toast('打印区域不可用'); return; }
+  area.innerHTML = wrongPaperBody(list, !!wrongFilter.withAnswer);
+  window.print();
+}
+function applyWrongFilter() {
+  wrongFilter.grade = document.getElementById('wfGrade').value;
+  wrongFilter.chapter = document.getElementById('wfChapter').value;
+  wrongFilter.point = document.getElementById('wfPoint').value;
+  wrongFilter.type = document.getElementById('wfType').value;
+  wrongFilter.minWrong = document.getElementById('wfMinWrong').value;
+  wrongFilter.sort = document.getElementById('wfSort').value;
+  wrongFilter.keyword = document.getElementById('wfKeyword').value;
+  wrongFilter.onlyKey = !!document.getElementById('wfKey').checked;
+  wrongFilter.onlyStar = !!document.getElementById('wfStar').checked;
+  wrongFilter.onlyPhoto = !!document.getElementById('wfPhoto').checked;
+  wrongFilter.withAnswer = !!document.getElementById('wfAnswer').checked;
+  render();
+  toast('筛选已应用');
+}
+function resetWrongFilter() {
+  wrongFilter = { grade: 'all', chapter: 'all', point: 'all', type: 'all', minWrong: '1', onlyKey: false, onlyStar: false, onlyPhoto: false, keyword: '', sort: 'wrong', withAnswer: false };
+  render();
+  toast('筛选已重置');
+}
+function pageWrong() {
+  var all = wrongList();
+  var f = wrongFilter;
+  var list = wrongFiltered();
+  var points = Object.keys(all.reduce(function (m, q) { m[pointOf(q)] = 1; return m; }, {})).sort();
+  var chapters = CHAPTERS.filter(function (c) { return settings.grades.indexOf(c.grade) !== -1; });
+  var types = [['choice', '选择题'], ['fill', '填空题'], ['solve', '解答题'], ['image', '图片题']];
+  var grades = GRADES.filter(function (g) { return settings.grades.indexOf(g.id) !== -1; }).map(function (g) { return [g.id, g.name]; });
+  return '' +
+    '<div class="grid grid-4">' +
+      metric('错题总数', all.length + ' 题', '自动收集，按错误次数排序', 'red') +
+      metric('重点错题', keyList().length + ' 题', '错≥2次或标记重点', 'amber') +
+      metric('当前筛选', list.length + ' 题', '下方筛选条件命中', 'blue') +
+      metric('已归档', masteredList().length + ' 题', '连续答对后移出错题本', 'green') +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div class="card-title">错题分布</div><span class="card-sub">错误次数最多的知识点</span></div>' + pointBars(all, 8) + '</div>' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">错题筛选</div><div class="card-sub">可组合筛选，导出或打印用于复习 / 考试</div></div></div>' +
+      '<div class="row">' +
+        '<label class="field">年级<select id="wfGrade">' + selectOpts([['all', '全部年级']].concat(grades), f.grade) + '</select></label>' +
+        '<label class="field">章节<select id="wfChapter">' + selectOpts([['all', '全部章节']].concat(chapters.map(function (c) { return [c.id, c.name]; })), f.chapter) + '</select></label>' +
+        '<label class="field">知识点<select id="wfPoint">' + selectOpts([['all', '全部知识点']].concat(points.map(function (p) { return [p, p]; })), f.point) + '</select></label>' +
+        '<label class="field">题型<select id="wfType">' + selectOpts([['all', '全部题型']].concat(types), f.type) + '</select></label>' +
+        '<label class="field">错误次数<select id="wfMinWrong">' + selectOpts([['1', '至少 1 次'], ['2', '至少 2 次（重点）'], ['3', '至少 3 次']], f.minWrong) + '</select></label>' +
+        '<label class="field">排序<select id="wfSort">' + selectOpts([['wrong', '错误次数最多'], ['recent', '最近错误优先'], ['point', '按知识点']], f.sort) + '</select></label>' +
+      '</div>' +
+      '<div class="row" style="margin-top:12px">' +
+        '<label class="field" style="min-width:220px">关键词<input type="text" id="wfKeyword" placeholder="题干 / 答案 / 解析 / 知识点" value="' + esc(f.keyword) + '"></label>' +
+        '<label class="check"><input type="checkbox" id="wfKey"' + (f.onlyKey ? ' checked' : '') + '> 仅重点题（错≥2或标记）</label>' +
+        '<label class="check"><input type="checkbox" id="wfStar"' + (f.onlyStar ? ' checked' : '') + '> 仅手动标记重点</label>' +
+        '<label class="check"><input type="checkbox" id="wfPhoto"' + (f.onlyPhoto ? ' checked' : '') + '> 仅照片题</label>' +
+        '<label class="check"><input type="checkbox" id="wfAnswer"' + (f.withAnswer ? ' checked' : '') + '> 导出 / 打印含答案解析</label>' +
+      '</div>' +
+      '<div class="row" style="margin-top:14px"><button class="btn btn-primary" data-act="wrong-apply">应用筛选</button><button class="btn" data-act="wrong-reset">重置筛选</button>' +
+      '<button class="btn btn-green" data-act="wrong-export-json">导出错题 JSON</button>' +
+      '<button class="btn btn-green" data-act="wrong-export-html">导出复习卷 HTML</button>' +
+      '<button class="btn" data-act="wrong-print">打印筛选错题</button></div>' +
+      '<div class="small muted" style="margin-top:10px">重点题 = 累计错误 ≥ 2 次，或手动点“★ 标记重点”。导出的 HTML 可用浏览器打开后直接打印；不勾选答案解析时生成的是空白答题卷。</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">我的错题（筛选结果）</div><div class="card-sub">共 ' + list.length + ' 题 · 当前身份 ' + esc(currentName()) + '</div></div>' +
+      '<div class="row"><button class="btn btn-sm" data-act="goto-target">全部常错题测试</button><button class="btn btn-sm" data-act="wrong-print">打印结果</button></div></div>' +
+      (list.length ? list.map(function (q) { return questionItem(q, true); }).join('') : '<div class="empty"><div class="empty-title">当前筛选没有错题</div>可以调整筛选条件，或去刷题中心积累错题。</div>') +
+    '</div>';
+}
+function pointAggregate() {
+  var map = {};
+  activeQuestions().forEach(function (q) {
+    var p = pointOf(q), r = recOf(q.id);
+    var a = map[p] || (map[p] = {
+      point: p, questions: 0, pending: 0, wrong: 0, starred: 0, mastered: 0,
+      totalWrong: 0, lastWrong: 0, photo: 0, chapterIds: {}, chapterNames: {}, ids: []
+    });
+    a.questions++; a.ids.push(q.id);
+    if (q.type === 'image') a.photo++;
+    if ((r.wrong || 0) > 0 && !r.mastered) {
+      a.pending++;
+      a.totalWrong += r.wrong || 0;
+      a.lastWrong = Math.max(a.lastWrong, r.lastWrong || 0);
+    }
+    if (r.starred && !r.mastered) a.starred++;
+    if (r.mastered) a.mastered++;
+    a.chapterIds[q.chapterId] = true;
+    a.chapterNames[gradeName(gradeOf(q)) + ' · ' + chapterOf(q).name] = true;
+  });
+  var list = Object.keys(map).map(function (k) {
+    var a = map[k];
+    a.chapterIds = Object.keys(a.chapterIds);
+    a.chapterNames = Object.keys(a.chapterNames);
+    a.hot = a.totalWrong >= 3;
+    a.weak = a.totalWrong >= 4 || (a.pending >= 2 && a.totalWrong >= 3) || a.starred > 0;
+    return a;
+  }).filter(function (a) {
+    return a.totalWrong > 0 || a.mastered > 0 || a.starred > 0 || !!pointStats[a.point];
+  });
+  list.sort(function (a, b) {
+    return b.totalWrong - a.totalWrong || b.pending - a.pending || a.point.localeCompare(b.point, 'zh-CN');
+  });
+  return list;
+}
+function stageStats() {
+  var now = Date.now(), day = 86400000;
+  var curFrom = now - 7 * day, prevFrom = now - 14 * day;
+  function calc(from, to) {
+    var logs = studyLog.filter(function (x) { return x.time >= from && x.time < to; });
+    var ok = logs.filter(function (x) { return x.correct; }).length;
+    var ids = {};
+    logs.forEach(function (x) { ids[x.qid] = 1; });
+    return { attempts: logs.length, correct: ok, wrong: logs.length - ok,
+      accuracy: logs.length ? Math.round(ok / logs.length * 100) : 0, distinct: Object.keys(ids).length };
+  }
+  var cur = calc(curFrom, now + 1), prev = calc(prevFrom, curFrom);
+  var newMastered = activeQuestions().filter(function (q) {
+    var r = recOf(q.id);
+    return r.mastered && r.lastRight && r.lastRight >= prevFrom;
+  }).length;
+  return { cur: cur, prev: prev, newMastered: newMastered };
+}
+function pointTrend(point) {
+  var ids = {};
+  activeQuestions().forEach(function (q) { if (pointOf(q) === point) ids[q.id] = 1; });
+  var now = Date.now(), day = 86400000;
+  function countWrong(from, to) {
+    return studyLog.filter(function (x) { return ids[x.qid] && !x.correct && x.time >= from && x.time < to; }).length;
+  }
+  return { cur: countWrong(now - 7 * day, now + 1), prev: countWrong(now - 14 * day, now - 7 * day) };
+}
+function graphEdges(nodes) {
+  var edges = [], seen = {}, chapterIdx = {};
+  CHAPTERS.forEach(function (c, i) { chapterIdx[c.id] = i; });
+  function add(a, b, type, label) {
+    var key = [a, b].sort().join('|') + '|' + type;
+    if (a === b || seen[key]) return;
+    seen[key] = 1;
+    edges.push({ a: a, b: b, type: type, label: label });
+  }
+  nodes.forEach(function (n, i) {
+    nodes.slice(i + 1).forEach(function (m) {
+      var shared = n.chapterIds.filter(function (c) { return m.chapterIds.indexOf(c) >= 0; });
+      if (shared.length) { add(n.point, m.point, '同章节', chapterOf({ chapterId: shared[0] }).name); return; }
+      var adjacent = false;
+      n.chapterIds.forEach(function (c1) {
+        m.chapterIds.forEach(function (c2) {
+          if (Math.abs((chapterIdx[c1] || 0) - (chapterIdx[c2] || 0)) === 1) adjacent = true;
+        });
+      });
+      if (adjacent) { add(n.point, m.point, '相邻章节', '知识点递进'); return; }
+      if (n.hot && m.hot) add(n.point, m.point, '同为高频', '建议一起复习');
+    });
+  });
+  return edges.slice(0, 36);
+}
+function knowledgeSvg(nodes, edges) {
+  if (!nodes.length) return '<div class="empty small">当前筛选下没有可展示的知识点。</div>';
+  var W = 760, H = 520, cx = 380, cy = 240;
+  var R = Math.min(190, 70 + nodes.length * 11);
+  var pos = {};
+  nodes.forEach(function (n, i) {
+    var ang = -Math.PI / 2 + i * 2 * Math.PI / nodes.length;
+    pos[n.point] = { x: cx + Math.round(R * Math.cos(ang)), y: cy + Math.round(R * Math.sin(ang)) };
+  });
+  var lines = edges.map(function (e) {
+    var a = pos[e.a], b = pos[e.b];
+    if (!a || !b) return '';
+    var cls = e.type === '同为高频' ? 'kg-edge hot' : (e.type === '相邻章节' ? 'kg-edge adj' : 'kg-edge');
+    return '<line class="' + cls + '" x1="' + a.x + '" y1="' + a.y + '" x2="' + b.x + '" y2="' + b.y + '">' +
+      '<title>' + esc(e.a + ' ↔ ' + e.b + '：' + e.type + '（' + e.label + '）') + '</title></line>';
+  }).join('');
+  var circles = nodes.map(function (n) {
+    var pt = pos[n.point];
+    var cls = 'kg-node' + (n.hot ? ' hot' : '') + (n.weak ? ' weak' : '') +
+      (n.mastered > 0 && !n.pending ? ' mastered' : '') + (mapView.selected === n.point ? ' selected' : '');
+    var rr = 13 + Math.min(13, n.totalWrong * 2);
+    var label = n.point.length > 7 ? n.point.slice(0, 6) + '…' : n.point;
+    return '<g class="' + cls + '" data-act="map-node" data-point="' + esc(n.point) + '">' +
+      '<title>' + esc(n.point) + '：累计错 ' + n.totalWrong + ' 次，待复习 ' + n.pending + ' 题，已掌握 ' + n.mastered + ' 题</title>' +
+      '<circle cx="' + pt.x + '" cy="' + pt.y + '" r="' + rr + '"></circle>' +
+      '<text class="kg-num" x="' + pt.x + '" y="' + (pt.y + 4) + '" text-anchor="middle">' + n.totalWrong + '</text>' +
+      '<text class="kg-label" x="' + pt.x + '" y="' + (pt.y + rr + 16) + '" text-anchor="middle">' + esc(label) + '</text></g>';
+  }).join('');
+  var legend = '<div class="kg-legend small muted">' +
+    '<span><i class="kg-key hot"></i>高频错误（累计错≥3）</span>' +
+    '<span><i class="kg-key weak"></i>薄弱 / 重点</span>' +
+    '<span><i class="kg-key mastered"></i>已掌握</span>' +
+    '<span>数字＝累计错误次数 · 点节点查看分组</span></div>';
+  return '<svg class="kg-svg" viewBox="0 0 ' + W + ' ' + H + '" role="img" aria-label="知识点拓扑图">' + lines + circles + '</svg>' + legend;
+}
+function reviewSuggestions(agg, stage, photoCount) {
+  var tips = [];
+  var hot = agg.filter(function (a) { return a.hot; }).slice(0, 3);
+  if (hot.length) tips.push('优先攻克 ' + hot.map(function (a) { return a.point + '（累计错 ' + a.totalWrong + ' 次）'; }).join('、') + '，用定向测试连续答对 3 次最有效。');
+  var trends = agg.filter(function (a) { return a.totalWrong > 0 || a.mastered > 0; }).map(function (a) {
+    return { a: a, t: pointTrend(a.point) };
+  }).filter(function (x) { return x.t.prev > 0 && x.t.cur < x.t.prev; })
+    .sort(function (x, y) { return (y.t.prev - y.t.cur) - (x.t.prev - x.t.cur); }).slice(0, 2);
+  if (trends.length) tips.push('已经在变好：' + trends.map(function (x) { return x.a.point + '近 7 天少错 ' + (x.t.prev - x.t.cur) + ' 次'; }).join('、') + '，保持这个节奏。');
+  var diff = stage.cur.accuracy - stage.prev.accuracy;
+  if (stage.prev.attempts > 0 && diff > 0) tips.push('近 7 天正确率 ' + stage.cur.accuracy + '%，比前 7 天提升 ' + diff + ' 个百分点，方法对了就继续。');
+  else if (stage.cur.attempts > 0) tips.push('近 7 天正确率 ' + stage.cur.accuracy + '%，先把基础题稳住，再攻高频错题。');
+  if (stage.newMastered > 0) tips.push('这段时间新掌握 ' + stage.newMastered + ' 道题，是看得见的积累。');
+  if (photoCount > 0) tips.push('还有 ' + photoCount + ' 道照片错题，建议考前用复习卷集中过一遍。');
+  if (!tips.length) tips.push('现在数据还少，先做几道题；每一道错题都会被记下来，进步会慢慢显出来。');
+  return tips;
+}
+function startPointTest(point) {
+  var pool = wrongList().filter(function (q) { return pointOf(q) === point; });
+  if (!pool.length) { toast('该知识点下没有待复习错题'); return; }
+  startSession('target', pool);
+}
+function pageKnowledge() {
+  var agg = pointAggregate();
+  var stage = stageStats();
+  var scoped = agg.filter(function (a) {
+    if (mapView.scope === 'pending') return a.pending > 0;
+    if (mapView.scope === 'key') return a.pending > 0 && (a.hot || a.starred > 0);
+    return true;
+  });
+  var nodes = scoped.slice(0, parseInt(mapView.limit, 10) || 12);
+  var edges = graphEdges(nodes);
+  var photoCount = activeQuestions().filter(function (q) {
+    var r = recOf(q.id);
+    return q.type === 'image' && r.wrong > 0 && !r.mastered;
+  }).length;
+  var tips = reviewSuggestions(agg, stage, photoCount);
+  var accDiff = stage.cur.accuracy - stage.prev.accuracy;
+  var wrongDiff = stage.prev.wrong - stage.cur.wrong;
+  var progressText = '近 7 天答对 ' + stage.cur.correct + ' 题（共 ' + stage.cur.attempts + ' 次作答）';
+  if (wrongDiff > 0) progressText += '，错题比前 7 天少了 ' + wrongDiff + ' 次';
+  if (accDiff > 0) progressText += '，正确率提升 ' + accDiff + ' 个百分点';
+  if (stage.newMastered > 0) progressText += '，新掌握 ' + stage.newMastered + ' 道题';
+  progressText += '。每一点积累，都会在这里留下来。';
+
+  var groups = agg.map(function (a) {
+    var pct = a.pending + a.mastered ? Math.round(a.mastered / (a.pending + a.mastered) * 100) : 0;
+    var qs = a.ids.map(function (id) { return questions.find(function (q) { return q.id === id; }); })
+      .filter(function (q) { if (!q) return false; var r = recOf(q.id); return r.wrong > 0 || r.mastered || r.starred; });
+    return '<details class="kg-group"' + (mapView.selected === a.point ? ' open' : '') + '>' +
+      '<summary><span class="kg-group-name">' + esc(a.point) + '</span>' +
+      '<span class="tag ' + (a.hot ? 'red' : (a.weak ? 'amber' : '')) + '">' + (a.hot ? '高频' : (a.weak ? '薄弱/重点' : '正常')) + '</span>' +
+      '<span class="kg-group-stat">待复习 ' + a.pending + ' 题 · 累计错 ' + a.totalWrong + ' 次 · 已掌握 ' + a.mastered + ' 题</span>' +
+      '<span class="kg-group-bar"><i style="width:' + pct + '%"></i></span></summary>' +
+      '<div class="kg-group-body">' +
+      '<div class="small muted" style="margin-bottom:10px">掌握进度 ' + pct + '% · 涉及章节：' + esc(a.chapterNames.join('、')) + '</div>' +
+      (qs.length ? qs.map(function (q) { return questionItem(q, true); }).join('') : '<div class="small muted">这个知识点下暂时没有需复习的题。</div>') +
+      '<div class="row" style="margin-top:8px"><button class="btn btn-sm btn-primary" data-act="map-test-point" data-point="' + esc(a.point) + '">定向测试此知识点</button></div>' +
+      '</div></details>';
+  }).join('');
+
+  return '' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">阶段性总结</div><div class="card-sub">对比近 7 天与前 7 天，看见真实变化</div></div><span class="tag green">点滴积累</span></div>' +
+      '<div class="grid grid-4">' +
+        metric('近 7 天作答', stage.cur.attempts + ' 次', '涉及 ' + stage.cur.distinct + ' 题', 'blue') +
+        metric('近 7 天正确率', stage.cur.accuracy + '%', '前 7 天 ' + stage.prev.accuracy + '%', 'green') +
+        metric('错题变化', (wrongDiff > 0 ? '少 ' + wrongDiff + ' 次' : (wrongDiff < 0 ? '多 ' + (-wrongDiff) + ' 次' : '持平')), '与前 7 天相比', wrongDiff > 0 ? 'green' : 'amber') +
+        metric('新掌握题目', stage.newMastered + ' 题', '最近 14 天', 'amber') +
+      '</div>' +
+      '<div class="cheer">' + esc(progressText) + '</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div class="card-title">复习建议</div><span class="card-sub">根据错题分布与变化趋势自动生成</span></div>' +
+      '<ol class="kg-tips">' + tips.map(function (t) { return '<li>' + esc(t) + '</li>'; }).join('') + '</ol>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">知识点拓扑图</div><div class="card-sub">同章节 / 相邻章节 / 同为高频形成关联，鼠标悬停可看关系</div></div>' +
+      '<div class="row">' +
+        '<label class="field">范围<select id="kgScope">' +
+          selectOpts([['all', '全部知识点'], ['pending', '仅未掌握'], ['key', '仅重点/高频']], mapView.scope) + '</select></label>' +
+        '<label class="field">显示节点<select id="kgLimit">' +
+          selectOpts([['8', '前 8 个'], ['12', '前 12 个'], ['20', '前 20 个']], mapView.limit) + '</select></label>' +
+      '</div></div>' + knowledgeSvg(nodes, edges) + '</div>' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">按知识点分组</div><div class="card-sub">展开查看该知识点的每道错题，或直接发起定向测试</div></div>' +
+      '<button class="btn btn-sm" data-act="goto-target">全部常错题测试</button></div>' +
+      (groups || '<div class="empty"><div class="empty-title">还没有知识点数据</div>先去刷题中心做几道题，错题会自动按知识点聚合。</div>') +
+    '</div>';
+}
+
+function pageTarget() {
+  var list = wrongList();
+  return '' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">常错题定向测试</div><div class="card-sub">把错题集中起来反复练，直到真正掌握</div></div></div>' +
+    '<div class="grid grid-3">' +
+      metric('可测试错题', list.length + ' 题', '当前勾选年级', 'red') +
+      metric('其中重点复习', keyList().length + ' 题', '错误 2 次及以上', 'amber') +
+      metric('已连续答对归档', masteredList().length + ' 题', '同类题连对 3 次', 'green') +
+    '</div><div class="hr"></div>' +
+    '<div class="notice">规则：在定向测试中，同一知识点连续答对 3 次，该知识点下的错题会自动归入“复习档案”；中途答错则连续计数清零。题目本身连续答对 3 次也会单独归档。错误累计 2 次及以上的题，会一直保留在期中期末重点复习题库中。</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div class="card-title">发起测试</div></div><div class="row">' +
+      '<label class="field">范围<select id="tScope"><option value="all">全部常错题</option><option value="key">仅高频错题（错≥2次）</option></select></label>' +
+      '<label class="field">知识点<select id="tPoint"><option value="all">全部知识点</option>' + Object.keys(list.reduce(function (m, q) { m[pointOf(q)] = 1; return m; }, {})).map(function (p) { return '<option value="' + esc(p) + '">' + esc(p) + '</option>'; }).join('') + '</select></label>' +
+      '<label class="field">题量<select id="tCount"><option value="10">10 题</option><option value="20" selected>20 题</option><option value="999">全部</option></select></label>' +
+      '<button class="btn btn-primary" data-act="start-target"' + (list.length ? '' : ' disabled') + '>开始定向测试</button>' +
+    '</div>' + (list.length ? '' : '<div class="notice" style="margin-top:14px">错题本为空，先去刷题中心积累错题。</div>') + '</div>';
+}
+function pageKey() {
+  var list = keyList();
+  var byGrade = {};
+  list.forEach(function (q) { var g = gradeName(gradeOf(q)); (byGrade[g] = byGrade[g] || []).push(q); });
+  return '' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">期中 / 期末重点复习题库</div><div class="card-sub">自动收录累计错误 2 次及以上的题目，建议考前集中复习</div></div>' +
+      '<div class="row"><button class="btn btn-sm" data-act="goto-target">定向测试</button><button class="btn btn-sm" data-act="print">打印</button></div></div>' +
+      (list.length ? Object.keys(byGrade).map(function (g) {
+        return '<div class="card" style="background:var(--surface-2);box-shadow:none"><div class="card-title">' + esc(g) + ' · ' + byGrade[g].length + ' 题</div></div>' + byGrade[g].map(function (q) { return questionItem(q, true); }).join('');
+      }).join('') : '<div class="empty"><div class="empty-title">暂时没有高频错题</div>同一道题错满 2 次后会自动进入这里。</div>') +
+    '</div>';
+}
+function pageArchive() {
+  var list = masteredList();
+  return '<div class="card"><div class="card-head"><div><div class="card-title">复习档案 · 已掌握</div><div class="card-sub">同类题连续答对 3 次后归档；需要巩固可移回错题本</div></div><button class="btn btn-sm" data-act="print">打印</button></div>' +
+    (list.length ? list.map(function (q) { return questionItem(q, true); }).join('') : '<div class="empty"><div class="empty-title">档案还是空的</div>在“常错题定向测试”中连续答对 3 次即可归档。</div>') + '</div>';
+}
+function pageStats() {
+  var pool = activeQuestions();
+  var total = 0, correct = 0, wrong = 0;
+  pool.forEach(function (q) { var r = recOf(q.id); total += (r.right || 0) + (r.wrong || 0); correct += r.right || 0; wrong += r.wrong || 0; });
+  var acc = total ? Math.round(correct / total * 100) : 0;
+  var rows = GRADES.filter(function (g) { return settings.grades.indexOf(g.id) !== -1; }).map(function (g) {
+    var arr = pool.filter(function (q) { return gradeOf(q) === g.id; });
+    var t = 0, c = 0;
+    arr.forEach(function (q) { var r = recOf(q.id); t += (r.right || 0) + (r.wrong || 0); c += r.right || 0; });
+    return '<div class="stat-line"><span>' + g.name + '（' + arr.length + ' 题）</span><span>' + (t ? Math.round(c / t * 100) : 0) + '% · ' + t + ' 次作答</span></div>';
+  }).join('');
+  var recent = studyLog.slice(-12).reverse().map(function (x) {
+    var q = questions.find(function (y) { return y.id === x.qid; });
+    return '<div class="stat-line"><span>' + dateStr(x.time) + ' · ' + esc(q ? pointOf(q) : x.qid) + '（' + (x.mode === 'target' ? '定向' : '普通') + '）</span><span style="color:' + (x.correct ? 'var(--green)' : 'var(--red)') + '">' + (x.correct ? '答对' : '答错') + '</span></div>';
+  }).join('') || '<div class="small muted">暂无作答记录。</div>';
+  return '' +
+    '<div class="grid grid-4">' +
+      metric('总作答次数', total + ' 次', '当前勾选年级', 'blue') +
+      metric('正确率', acc + '%', '答对 ' + correct + ' / 答错 ' + wrong, 'green') +
+      metric('错题数', wrongList().length + ' 题', '高频 ' + keyList().length + ' 题', 'red') +
+      metric('掌握知识点', Object.keys(pointStats).filter(function (k) { return pointStats[k].mastered; }).length + ' 个', '连续答对 3 次达标', 'amber') +
+    '</div>' +
+    '<div class="grid grid-2">' +
+      '<div class="card"><div class="card-head"><div class="card-title">各年级正确率</div></div>' + rows + '</div>' +
+      '<div class="card"><div class="card-head"><div class="card-title">薄弱知识点 TOP 8</div></div>' + pointBars(wrongList(), 8) + '</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div class="card-title">最近作答记录</div><span class="card-sub">保留最近 500 条</span></div>' + recent + '</div>';
+}
+function pageBank() {
+  var used = 0;
+  try { for (var k in localStorage) if (Object.prototype.hasOwnProperty.call(localStorage, k)) used += (localStorage[k] || '').length; } catch (e) { used = 0; }
+  var counts = GRADES.map(function (g) {
+    var n = questions.filter(function (q) { return gradeOf(q) === g.id; }).length;
+    return '<div class="stat-line"><span>' + g.name + '</span><span>' + n + ' 题</span></div>';
+  }).join('');
+  return '' +
+    '<div class="grid grid-2">' +
+      '<div class="card"><div class="card-head"><div class="card-title">题库概况</div><span class="card-sub">共 ' + questions.length + ' 题</span></div>' + counts +
+        '<div class="stat-line"><span>本地存储占用</span><span>约 ' + (used / 1024).toFixed(1) + ' KB</span></div>' +
+        '<div class="small muted" style="margin-top:8px">照片已压缩保存；如果占用接近浏览器上限，请导出备份后清理旧照片。</div>' +
+        '<div class="hr"></div><div class="row"><button class="btn btn-sm" data-act="export">导出全部题目</button><button class="btn btn-sm" data-act="template">下载导入模板</button><button class="btn btn-sm btn-danger" data-act="reset-bank">恢复示例题库</button></div>' +
+      '</div>' +
+      '<div class="card"><div class="card-head"><div class="card-title">导入题目</div><span class="card-sub">追加或覆盖同 id 题目</span></div>' +
+        '<div class="field" style="width:100%">粘贴 JSON 数组到下方（字段说明见规划说明）<textarea id="importText" placeholder=\'[{"id":"7s2-99","chapterId":"7s2","type":"choice","difficulty":1,"point":"有理数加减","stem":"题目内容","options":["A","B","C","D"],"answer":"A","analysis":"解析"}]\'></textarea></div>' +
+        '<div class="row" style="margin-top:10px"><button class="btn btn-primary" data-act="import">导入题目</button><button class="btn" data-act="pick-file">选择 JSON 文件</button><input type="file" id="importFile" accept=".json,application/json" style="display:none"></div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">学习记录备份</div><div class="card-sub">错题、掌握状态、作答记录与年级设置都可以导出保存</div></div></div>' +
+      '<div class="row"><button class="btn btn-primary" data-act="export-progress">导出学习记录</button></div>' +
+      '<div class="field" style="width:100%;margin-top:12px">粘贴备份内容后恢复<textarea id="progressText" placeholder="在这里粘贴学习记录备份 JSON"></textarea></div>' +
+      '<div class="row" style="margin-top:10px"><button class="btn" data-act="import-progress">恢复学习记录</button></div>' +
+    '</div>';
+}
+function pageGuide() {
+  return '' +
+    '<div class="card"><div class="card-title">已实现的功能</div><p class="small muted">这是一个本地 PWA：电脑双击可用；手机 / iPad 通过同一 Wi-Fi 打开后可“添加到主屏幕”，像 APP 一样使用。数据保存在当前浏览器本地，不上传网络。</p>' +
+      '<div class="grid grid-2" style="margin-top:14px">' +
+        '<div>' +
+          '<div class="guide-block"><h4>1. 刷题与答题交互</h4><ul><li>年级多选，章节 / 题型 / 难度 / 题量筛选</li><li>选择点选即高亮，提交前可改选或清除，再确认提交</li><li>填空实时显示已填内容；图片 / 解答题先看答案再自评</li><li>提交后统一显示你的作答、正确答案与解析；答错自动收集</li></ul></div>' +
+          '<div class="guide-block"><h4>2. 照片错题录入</h4><ul><li>手机 / iPad 拍照，或电脑拖拽、选择图片</li><li>自动压缩后保存到本地，按章节和知识点归档</li><li>图片题进入错题本和定向测试，先显示答案再自评</li></ul></div>' +
+          '<div class="guide-block"><h4>3. 定向测试与归档</h4><ul><li>一键测试全部常错题，可按知识点筛选</li><li>同类知识点连对 3 次自动归入复习档案</li><li>答错清零连续计数，题目连对 3 次也归档</li></ul></div>' +
+        '</div>' +
+        '<div>' +
+          '<div class="guide-block"><h4>4. 孩子切换与改名</h4><ul><li>顶栏点姓名展开列表，可切换、新增孩子或点 ✎ 改名</li><li>名字旁输入后保存，顶栏和看板立即同步</li><li>每个孩子的错题、积分、照片和建议各自独立</li></ul></div>' +
+          '<div class="guide-block"><h4>5. 错题管理与导出</h4><ul><li>按年级 / 章节 / 知识点 / 题型 / 错误次数 / 关键词组合筛选</li><li>可标记重点错题，错满 2 次也自动进重点</li><li>导出 JSON 或复习卷 HTML，支持打印答题卷 / 答案版</li></ul></div>' +
+          '<div class="guide-block"><h4>6. 家长 / 老师看板</h4><ul><li>可切换查看任一孩子的基本信息与学习使用情况</li><li>查看近 7 天作答、薄弱知识点和最近记录</li><li>孩子端不显示家长 / 老师入口，后台入口是顶栏齿轮</li></ul></div>' +
+          '<div class="guide-block"><h4>7. 鼓励与互动</h4><ul><li>每轮结束显示鼓励语，减少挫败感</li><li>同桌竞技：两人轮流答题比得分</li><li>积分兑换背景、发饰、徽章，装扮自己的形象</li></ul></div>' +
+          '<div class="guide-block"><h4>8. 知识点图谱</h4><ul><li>按知识点分组错题，显示掌握进度与关联章节</li><li>拓扑图标出高频、薄弱和已掌握节点</li><li>自动生成简洁复习建议与阶段进步总结</li></ul></div>' +
+          '<div class="guide-block"><h4>9. 数据与备份</h4><ul><li>正确率、作答记录、薄弱知识点排行</li><li>题库与学习记录分别支持 JSON 导出 / 恢复</li></ul></div>' +
+        '</div>' +
+      '</div>' +
+    '</div>' +
+    '<div class="card"><div class="card-title">权限说明</div><p class="small muted">孩子端仅显示姓名切换，不展示家长 / 老师入口；后台入口为顶栏齿轮图标，切换身份需本地口令，主要用于避免孩子误改设置，不等于网络安全账号。当前未开启云服务，因此不同设备之间不会自动同步；如需真正多设备账号与权限，需要后续开启云端服务并发布到 HTTPS 域名。</p></div>' +
+    '<div class="card"><div class="card-title">后续可扩展板块</div><ul class="small muted">' +
+      '<li>试卷中心：单元卷、期中期末卷、限时模拟与自动阅卷。</li>' +
+      '<li>知识点图谱：前置关系与掌握度雷达图。</li>' +
+      '<li>家长周报：每周错题趋势导出与提醒。</li>' +
+      '<li>云端同步：账号登录、多设备进度同步、老师端跨班查看。</li>' +
+    '</ul></div>' +
+    '<div class="card"><div class="card-title">题目数据字段</div><div class="small muted">' +
+      'id · chapterId · type（choice/fill/solve/image）· difficulty · point · stem · options · answer · analysis · image（图片题的压缩数据）。<br>章节 id 见 js/data.js 中的 CHAPTERS。导入题目时 chapterId 必须已存在。' +
+    '</div></div>';
+}
+function buildPracticeQueue() {
+  var ch = document.getElementById('fChapter').value;
+  var type = document.getElementById('fType').value;
+  var diff = document.getElementById('fDiff').value;
+  var count = parseInt(document.getElementById('fCount').value, 10);
+  var order = document.getElementById('fOrder').value;
+  var pool = activeQuestions().filter(function (q) {
+    return (ch === 'all' || q.chapterId === ch) && (type === 'all' || q.type === type) && (diff === 'all' || String(q.difficulty) === diff);
+  });
+  if (!pool.length) { toast('当前条件下没有题目'); return null; }
+  var arr = order === 'seq' ? pool.slice().sort(function (a, b) { return a.id.localeCompare(b.id); }) : shuffle(pool);
+  return arr.slice(0, count);
+}
+function buildTargetQueue() {
+  var scope = document.getElementById('tScope').value;
+  var point = document.getElementById('tPoint').value;
+  var count = parseInt(document.getElementById('tCount').value, 10);
+  var pool = wrongList().filter(function (q) {
+    return (scope === 'all' || recOf(q.id).wrong >= 2) && (point === 'all' || pointOf(q) === point);
+  });
+  if (!pool.length) { toast('当前筛选条件下没有错题'); return null; }
+  return shuffle(pool).slice(0, count);
+}
+function startSession(mode, queue) {
+  session = { mode: mode, queue: queue.map(function (q) { return q.id; }), index: 0, revealed: false, selected: null, inputVal: '', answerShown: false, selfCorrect: null, results: [], newMastered: [] };
+  currentPage = 'session';
+  render();
+}
+function startDuel() {
+  var nameA = (document.getElementById('duelA').value || '我').trim();
+  var nameB = (document.getElementById('duelB').value || '同桌').trim();
+  var source = document.getElementById('duelSource').value;
+  var count = parseInt(document.getElementById('duelCount').value, 10);
+  var pool = source === 'wrong' ? wrongList() : activeQuestions();
+  if (!pool.length) { toast('没有可用题目，先去刷题或上传错题'); return; }
+  rewards.duelNames = [nameA, nameB];
+  save(STORE_REWARDS, rewards);
+  session = {
+    mode: 'duel', queue: shuffle(pool).slice(0, count).map(function (q) { return q.id; }),
+    index: 0, revealed: false, selected: null, inputVal: '', answerShown: false, selfCorrect: null, results: [], newMastered: [],
+    players: [nameA, nameB], scores: [0, 0]
+  };
+  currentPage = 'session';
+  render();
+}
+function chosenAnswerText(q) {
+  if (!q) return '';
+  if (q.type === 'choice') {
+    var key = session.selected || '';
+    var idx = key ? key.charCodeAt(0) - 65 : -1;
+    var text = idx >= 0 && q.options && q.options[idx] ? q.options[idx] : '';
+    return '你的答案：' + (key || '未选择') + (text ? '（' + esc(text) + '）' : '');
+  }
+  if (q.type === 'fill') return '你的答案：' + ((session.inputVal || '').trim() ? esc(session.inputVal) : '未填写');
+  return '你的判定：' + (session.selfCorrect ? '我答对了' : '我答错了');
+}
+function pageSession() {
+  if (!session) return '<div class="card empty">会话已结束。</div>';
+  if (session.index >= session.queue.length) return finishHtml();
+  var q = questions.find(function (x) { return x.id === session.queue[session.index]; });
+  if (!q) { session.index++; return pageSession(); }
+  var r = recOf(q.id);
+  var p = pointStats[pointOf(q)] || { streak: 0 };
+  var modeLabel = session.mode === 'target' ? '定向测试' : (session.mode === 'duel' ? '同桌竞技' : '刷题练习');
+  var duelInfo = '';
+  if (session.mode === 'duel') {
+    var player = session.index % 2;
+    duelInfo = '<div class="duel-score"><div><div class="duel-name">' + esc(session.players[0]) + '</div><div class="duel-num">' + (session.scores[0] || 0) + '</div></div>' +
+      '<div class="duel-vs">VS</div><div><div class="duel-name">' + esc(session.players[1]) + '</div><div class="duel-num">' + (session.scores[1] || 0) + '</div></div></div>' +
+      '<div><span class="turn-pill">轮到 ' + esc(session.players[player]) + ' 作答</span></div>';
+  }
+  var head = '<div class="card"><div class="qtop"><div><span class="tag blue">' + esc(gradeName(gradeOf(q))) + '</span><span class="tag">' + esc(chapterOf(q).name) + '</span><span class="tag purple">' + esc(pointOf(q)) + '</span><span class="tag">' + diffLabel(q.difficulty) + '</span>' +
+    (r.wrong ? '<span class="tag red">历史错误 ' + r.wrong + ' 次</span>' : '') + '</div>' +
+    '<div class="card-sub">' + modeLabel + ' · ' + (session.index + 1) + ' / ' + session.queue.length + '</div></div>' + duelInfo +
+    '<div class="progress-line" style="margin:12px 0 4px"><i style="width:' + Math.round(session.index / session.queue.length * 100) + '%"></i></div>' +
+    (session.mode === 'target' ? '<div class="small muted" style="margin-top:8px">当前知识点连对进度：' + (p.streak || 0) + ' / 3</div>' : '') +
+    (q.type === 'image' && q.image ? '<img class="q-photo" src="' + esc(q.image) + '">' : '') +
+    '<div class="stem">' + esc(q.stem || '请看图片作答') + '</div>';
+  var body = '';
+  if (q.type === 'choice') {
+    body = (q.options || []).map(function (o, i) {
+      var key = String.fromCharCode(65 + i);
+      var picked = session.selected === key;
+      var cls = 'option';
+      if (picked && !session.revealed) cls += ' selected';
+      if (session.revealed) {
+        if (key === q.answer) cls += ' correct';
+        if (picked) cls += (key === q.answer ? ' picked' : ' wrong picked');
+        cls += ' disabled';
+      }
+      return '<div class="' + cls + '" data-act="opt" data-opt="' + key + '"><span class="key">' + key + '</span><span>' + esc(o) + '</span>' +
+        (picked ? '<span class="pick-mark">' + (session.revealed ? '你选的' : '已选') + '</span>' : '') + '</div>';
+    }).join('');
+    if (!session.revealed) {
+      body += '<div class="answer-status' + (session.selected ? ' has' : '') + '" id="answerStatus">' +
+        (session.selected ? '当前选择：<b>' + esc(session.selected) + '</b> · 点击其他选项可修改，确认无误后提交' : '请选择一个答案，选中后会高亮显示') + '</div>' +
+        '<div class="row" style="margin-top:10px"><button class="btn btn-primary" data-act="submit-choice"' + (session.selected ? '' : ' disabled') + '>确认并提交</button>' +
+        (session.selected ? '<button class="btn" data-act="clear-choice">清除选择</button>' : '') + '</div>';
+    }
+  } else if (q.type === 'fill') {
+    var hasInput = !!(session.inputVal || '').trim();
+    body = '<div class="field" style="width:100%">输入答案<input type="text" id="answerInput" class="' + (hasInput ? 'has-value' : '') + '" value="' + esc(session.inputVal) + '" placeholder="填写结果" autocomplete="off"' + (session.revealed ? ' disabled' : '') + '></div>' +
+      (session.revealed ? '' :
+        '<div class="answer-status' + (hasInput ? ' has' : '') + '" id="answerStatus">' +
+        (hasInput ? '已填写：<b>' + esc(session.inputVal) + '</b> · 可继续修改，确认无误后提交' : '请先填写答案，输入内容会实时显示') + '</div>' +
+        '<div class="row" style="margin-top:10px"><button class="btn btn-primary" data-act="submit-fill"' + (hasInput ? '' : ' disabled') + '>确认并提交</button>' +
+        '<button class="btn" data-act="clear-answer" id="clearAnswerBtn"' + (hasInput ? '' : ' hidden') + '>清空重填</button></div>');
+  } else {
+    var hasText = !!(session.inputVal || '').trim();
+    var label = q.type === 'image' ? '写出答案或思路（可选）' : '写出解题过程（可选）';
+    body = '<div class="field" style="width:100%">' + label + '<textarea id="answerInput" class="' + (hasText ? 'has-value' : '') + '" placeholder="在这里写出你的解答"' + (session.revealed ? ' disabled' : '') + '>' + esc(session.inputVal) + '</textarea></div>' +
+      (session.revealed ? '' :
+        '<div class="answer-status' + (hasText ? ' has' : '') + '" id="answerStatus">' + (hasText ? '已写入你的解答，可随时修改；写完后对照答案自评' : '可以先写出自己的思路，再对照答案自评') + '</div>' +
+        '<div class="row" style="margin-top:10px">' +
+        (session.answerShown
+          ? '<button class="btn btn-green" data-act="self" data-ok="1">对照答案后：我答对了</button><button class="btn btn-danger" data-act="self" data-ok="0">对照答案后：我答错了</button>'
+          : '<button class="btn btn-primary" data-act="show-answer">我写完了，显示参考答案</button>') +
+        '<button class="btn" data-act="clear-answer" id="clearAnswerBtn"' + (hasText ? '' : ' hidden') + '>清空重写</button></div>' +
+        (session.answerShown ? '<div class="answer-preview"><b>参考答案</b><div>' + esc(q.answer || '请对照图片核对') + '</div>' + (q.analysis ? '<div class="small muted">解析：' + esc(q.analysis) + '</div>' : '') + '</div>' : ''));
+  }
+  var fb = '';
+  if (session.revealed) {
+    var ok = session.lastCorrect;
+    var extra = session.mode === 'target' ? ('　同类知识点连对 ' + ((pointStats[pointOf(q)] || {}).streak || 0) + ' / 3') : '';
+    fb = '<div class="feedback ' + (ok ? 'ok' : 'no') + '"><b>' + (ok ? '回答正确' : '回答错误') + extra + '</b>' +
+      '<div>' + chosenAnswerText(q) + '</div>' +
+      '正确答案：' + esc(q.answer || '请对照图片核对') + '<br>解析：' + esc(q.analysis || '暂无解析，建议请家长或老师讲解。') + '</div>' +
+      '<div class="row" style="margin-top:14px"><button class="btn btn-primary" data-act="next">' + (session.index + 1 >= session.queue.length ? '查看结果' : '下一题') + '</button></div>';
+  }
+  return head + body + fb + '</div>';
+}
+function finishHtml() {
+  var s = session;
+  if (s.mode === 'duel') {
+    var a = s.scores[0] || 0, b = s.scores[1] || 0;
+    var resultText = a > b ? (s.players[0] + ' 赢啦！') : (a < b ? (s.players[1] + ' 这次领先，下一轮再比！') : '平局，你们都很棒！');
+    return '<div class="card"><div class="card-title">同桌竞技结束</div>' +
+      '<div class="duel-score"><div><div class="duel-name">' + esc(s.players[0]) + '</div><div class="duel-num">' + a + '</div></div><div class="duel-vs">VS</div><div><div class="duel-name">' + esc(s.players[1]) + '</div><div class="duel-num">' + b + '</div></div></div>' +
+      cheer(esc(resultText) + ' 重要的是一起认真过关。') +
+      '<div class="hr"></div><div class="row"><button class="btn btn-primary" data-act="goto-home">返回面板</button><button class="btn" data-act="again">再来一局</button><button class="btn" data-act="goto-duel">重新约战</button></div></div>';
+  }
+  var right = s.results.filter(function (x) { return x.correct; }).length;
+  var wrong = s.results.length - right;
+  var acc = s.results.length ? Math.round(right / s.results.length * 100) : 0;
+  var wrongQs = s.results.filter(function (x) { return !x.correct; }).map(function (x) { return questions.find(function (q) { return q.id === x.qid; }); }).filter(Boolean);
+  return '<div class="card"><div class="card-title">本轮测试完成</div>' +
+    cheer(right > 0 ? '又答对了 ' + right + ' 题，坚持得很棒！' : '这一轮有点难，但你已经把错题找出来了，下一步就更好办。') +
+    '<div class="grid grid-4" style="margin-top:14px">' +
+      metric('作答', s.results.length + ' 题', s.mode === 'target' ? '定向测试' : '普通练习', 'blue') +
+      metric('正确率', acc + '%', '答对 ' + right + ' 题', 'green') +
+      metric('错题', wrong + ' 题', s.mode === 'target' ? '继续留在测试库' : '已自动收入错题本', 'red') +
+      metric('新归档', s.newMastered.length + ' 题', '连续答对达标', 'amber') +
+      '</div>' +
+      (wrongQs.length ? '<div class="hr"></div><div class="small muted">本轮错题</div>' + wrongQs.map(function (q) { return '<div class="list-item" style="margin-top:8px"><div class="list-stem">' + esc(q.stem || '请看图片') + '</div><div class="small">正确答案：' + esc(q.answer || '请对照图片') + '</div></div>'; }).join('') : '') +
+      '<div class="hr"></div><div class="row"><button class="btn btn-primary" data-act="goto-home">返回面板</button><button class="btn" data-act="again">再刷一轮</button><button class="btn" data-act="goto-target">常错题定向测试</button><button class="btn" data-act="goto-key">查看重点复习</button></div></div>';
+}
+function applyAnswer(q, correct) {
+  if (session.mode === 'duel') {
+    var player = session.index % 2;
+    if (correct) {
+      session.scores[player] = (session.scores[player] || 0) + 1;
+      if (player === 0) addPoints(1, '竞技答对');
+    }
+    session.results.push({ qid: q.id, correct: !!correct, player: player });
+    if (session.index === session.queue.length - 1 && player === 0 && (session.scores[0] || 0) > (session.scores[1] || 0)) addPoints(8, '竞技获胜');
+    session.lastCorrect = !!correct;
+    session.revealed = true;
+    render();
+    return;
+  }
+  var r = recOf(q.id);
+  r.attempts = (r.attempts || 0) + 1;
+  var wasMastered = r.mastered;
+  var masteredBefore = session.newMastered.length;
+  if (correct) {
+    r.right = (r.right || 0) + 1;
+    r.lastRight = Date.now();
+    addPoints(2, '答对题目');
+    if (session.mode === 'target') {
+      r.streak = (r.streak || 0) + 1;
+      var pt = pointOf(q);
+      pointStats[pt] = pointStats[pt] || { streak: 0, mastered: false };
+      pointStats[pt].streak = (pointStats[pt].streak || 0) + 1;
+      if (pointStats[pt].streak >= 3) {
+        pointStats[pt].mastered = true;
+        activeQuestions().forEach(function (o) {
+          if (pointOf(o) === pt && recOf(o.id).wrong > 0 && !recOf(o.id).mastered) {
+            progress[o.id].mastered = true;
+            if (session.newMastered.indexOf(o.id) === -1) session.newMastered.push(o.id);
+          }
+        });
+      }
+      if (r.streak >= 3 && r.wrong > 0 && !r.mastered) {
+        r.mastered = true;
+        if (session.newMastered.indexOf(q.id) === -1) session.newMastered.push(q.id);
+      }
+    }
+  } else {
+    r.wrong = (r.wrong || 0) + 1;
+    r.lastWrong = Date.now();
+    r.streak = 0;
+    r.mastered = false;
+    var p = pointOf(q);
+    if (pointStats[p]) pointStats[p].streak = 0;
+    if (wasMastered) {
+      var idx = session.newMastered.indexOf(q.id);
+      if (idx !== -1) session.newMastered.splice(idx, 1);
+    }
+  }
+  progress[q.id] = r;
+  studyLog.push({ qid: q.id, correct: !!correct, mode: session.mode, time: Date.now() });
+  if (studyLog.length > 500) studyLog = studyLog.slice(-500);
+  save(STORE_P, progress);
+  save(STORE_PT, pointStats);
+  save(STORE_LOG, studyLog);
+  if (session.newMastered.length > masteredBefore) {
+    addPoints(10 * (session.newMastered.length - masteredBefore), '错题归档');
+  }
+  var todayKey = new Date().toDateString();
+  var todayCount = studyLog.filter(function (x) { return new Date(x.time).toDateString() === todayKey; }).length;
+  if (rewards.dailyAwarded !== todayKey && todayCount >= (settings.dailyGoal || 20)) {
+    rewards.dailyAwarded = todayKey;
+    addPoints(5, '完成每日目标');
+  }
+  session.lastCorrect = !!correct;
+  session.revealed = true;
+  session.results.push({ qid: q.id, correct: !!correct });
+  render();
+}
+function revealAnswer(correct) {
+  if (!session || session.revealed) return;
+  var q = questions.find(function (x) { return x.id === session.queue[session.index]; });
+  if (q) applyAnswer(q, correct);
+}
+function handlePhotoFiles(files) {
+  var arr = Array.prototype.slice.call(files || []).filter(function (f) { return /^image\//.test(f.type); });
+  if (!arr.length) { toast('请选择 JPG 或 PNG 图片'); return; }
+  toast('正在压缩并添加图片…');
+  Promise.all(arr.map(function (f) { return compressImage(f, 1400, 0.72); })).then(function (datas) {
+    datas.forEach(function (d) { photoDrafts.push({ data: d }); });
+    render();
+    toast('已添加 ' + datas.length + ' 张图片，请填写题目信息');
+  }).catch(function () { toast('图片处理失败，请换一张试试'); });
+}
+
+document.addEventListener('click', function (e) {
+  var nav = e.target.closest('.nav-item[data-page]');
+  if (nav) { setPage(nav.getAttribute('data-page')); return; }
+  var chip = e.target.closest('[data-grade]');
+  if (chip) {
+    var gid = chip.getAttribute('data-grade');
+    var i = settings.grades.indexOf(gid);
+    if (i === -1) settings.grades.push(gid);
+    else if (settings.grades.length > 1) settings.grades.splice(i, 1);
+    else { toast('至少保留一个年级'); return; }
+    settings.grades.sort(function (a, b) { return GRADES.findIndex(function (g) { return g.id === a; }) - GRADES.findIndex(function (g) { return g.id === b; }); });
+    save(STORE_S, settings);
+    render();
+    return;
+  }
+  var kidToggle = e.target.closest('#kidSwitcher [data-act="kid-toggle"]');
+  if (kidToggle) {
+    kidMenuOpen = !kidMenuOpen;
+    if (!kidMenuOpen) kidForm = null;
+    renderKidSwitcher();
+    return;
+  }
+  var kidSelect = e.target.closest('#kidSwitcher [data-act="kid-select"]');
+  if (kidSelect) { switchChild(kidSelect.getAttribute('data-id')); return; }
+  var adminBtn = e.target.closest('[data-act="admin-open"]');
+  if (adminBtn) {
+    var panel = document.getElementById('adminPanel');
+    if (panel) panel.hidden = false;
+    return;
+  }
+  var roleBtn = e.target.closest('#roleSwitch [data-role]');
+  if (roleBtn) {
+    var want = roleBtn.getAttribute('data-role');
+    if (want === 'child') { role = 'child'; }
+    else {
+      var pin = prompt('请输入' + (want === 'parent' ? '家长' : '老师') + '密码');
+      if (pin === null) return;
+      if (pin !== pins[want]) { toast('密码不正确'); return; }
+      role = want;
+    }
+    save(STORE_ROLE, role);
+    viewUid = role === 'child' ? null : (activeUser ? activeUser.id : null);
+    currentPage = role === 'parent' ? 'parent' : (role === 'teacher' ? 'teacher' : 'home');
+    var rolePanel = document.getElementById('adminPanel'); if (rolePanel) rolePanel.hidden = true;
+    render();
+    return;
+  }
+  var el = e.target.closest('[data-act]');
+  if (!el) return;
+  var act = el.getAttribute('data-act');
+  var id = el.getAttribute('data-id');
+
+  if (act === 'kid-add') { addChild(); }
+  else if (act === 'kid-rename') { startRename(id); }
+  else if (act === 'kid-form-save') { saveKidForm(); }
+  else if (act === 'kid-form-cancel') { cancelKidForm(); }
+  else if (act === 'dash-child') { viewUid = el.value; render(); }
+  else if (act === 'dash-rename') {
+    var ti = document.getElementById('dashRename');
+    var newName = String((ti && ti.value) || '').trim().slice(0, 16);
+    if (!newName) { toast('请输入孩子名字'); return; }
+    var ctxR = dashboardCtx();
+    var acc = accounts.list.find(function (u) { return u.id === ctxR.uid; });
+    if (acc) { acc.name = newName; saveRaw(STORE_USERS, accounts); }
+    render();
+    toast('名字已保存');
+  }
+  else if (act === 'toggle-star') {
+    progress[id] = progress[id] || recOf(id);
+    progress[id].starred = !progress[id].starred;
+    save(STORE_P, progress);
+    toast(progress[id].starred ? '已标记为重点错题' : '已取消重点标记');
+    render();
+  }
+  else if (act === 'wrong-apply') { applyWrongFilter(); }
+  else if (act === 'wrong-reset') { resetWrongFilter(); }
+  else if (act === 'wrong-export-json') { exportWrong(wrongFiltered(), 'json'); }
+  else if (act === 'wrong-export-html') { exportWrong(wrongFiltered(), 'html'); }
+  else if (act === 'wrong-print') { printWrong(); }
+  else if (act === 'map-node') { mapView.selected = el.getAttribute('data-point'); render(); }
+  else if (act === 'map-test-point') { startPointTest(el.getAttribute('data-point')); }
+  else if (act === 'admin-close') {
+    var pnl = document.getElementById('adminPanel'); if (pnl) pnl.hidden = true;
+  }
+  else if (act === 'opt') {
+    if (session && !session.revealed) { session.selected = el.getAttribute('data-opt'); render(); }
+  } else if (act === 'submit-choice') {
+    if (!session || session.revealed || !session.selected) return;
+    var q1 = questions.find(function (x) { return x.id === session.queue[session.index]; });
+    revealAnswer(session.selected === q1.answer);
+  } else if (act === 'clear-choice') {
+    if (session && !session.revealed) { session.selected = null; render(); }
+  } else if (act === 'submit-fill') {
+    if (!session || session.revealed) return;
+    var inp = document.getElementById('answerInput');
+    var q2 = questions.find(function (x) { return x.id === session.queue[session.index]; });
+    var typed = inp ? inp.value : '';
+    if (!(typed || '').trim()) { toast('请先填写答案'); return; }
+    session.inputVal = typed;
+    revealAnswer(answerMatches(typed, q2.answer));
+  } else if (act === 'clear-answer') {
+    if (session && !session.revealed) { session.inputVal = ''; render(); }
+  } else if (act === 'show-answer') {
+    if (session && !session.revealed) { session.answerShown = true; render(); }
+  } else if (act === 'self') {
+    if (!session || session.revealed || !session.answerShown) return;
+    session.selfCorrect = el.getAttribute('data-ok') === '1';
+    revealAnswer(session.selfCorrect);
+  } else if (act === 'next') {
+    if (session) { session.index++; session.revealed = false; session.selected = null; session.inputVal = ''; session.answerShown = false; session.selfCorrect = null; render(); }
+  } else if (act === 'start-practice') {
+    var queue = buildPracticeQueue();
+    if (queue) startSession('practice', queue);
+  } else if (act === 'start-target') {
+    var tq = buildTargetQueue();
+    if (tq) startSession('target', tq);
+  } else if (act === 'start-duel') {
+    startDuel();
+  } else if (act === 'take-photo') {
+    document.getElementById('cameraInput').click();
+  } else if (act === 'pick-photo') {
+    if (document.getElementById('photoInput')) document.getElementById('photoInput').click();
+    else document.getElementById('importFile').click();
+  } else if (act === 'remove-photo') {
+    photoDrafts.splice(parseInt(el.getAttribute('data-index'), 10), 1);
+    render();
+  } else if (act === 'save-photos') {
+    var chapterId = document.getElementById('pChapter').value;
+    var pointText = (document.getElementById('pPoint').value || '').trim() || '拍照错题';
+    var wrongTimes = parseInt(document.getElementById('pWrong').value, 10) || 1;
+    var stemText = (document.getElementById('pStem').value || '').trim();
+    var answerText = (document.getElementById('pAnswer').value || '').trim();
+    var analysisText = (document.getElementById('pAnalysis').value || '').trim();
+    var stamp = Date.now();
+    photoDrafts.forEach(function (d, i) {
+      var nid = 'photo-' + stamp + '-' + i;
+      questions.push({
+        id: nid, chapterId: chapterId, type: 'image', difficulty: 1, point: pointText,
+        stem: stemText || '试卷 / 作业错题（见图片）', options: null,
+        answer: answerText, analysis: analysisText, image: d.data
+      });
+      progress[nid] = { wrong: wrongTimes, right: 0, streak: 0, mastered: false, lastWrong: Date.now(), attempts: 0 };
+    });
+    save(STORE_Q, questions); save(STORE_P, progress);
+    toast('已保存 ' + photoDrafts.length + ' 道照片错题');
+    photoDrafts = [];
+    setPage('wrong');
+  } else if (act === 'buy' || act === 'equip') {
+    var item = SHOP_ITEMS.find(function (x) { return x.id === id; });
+    if (!item) return;
+    rewards.owned = rewards.owned || [];
+    rewards.equipped = rewards.equipped || {};
+    if (act === 'buy') {
+      if (rewards.owned.indexOf(id) === -1) {
+        if ((rewards.points || 0) < item.price) { toast('积分还不够，再刷几道题吧'); return; }
+        addPoints(-item.price, '兑换 ' + item.name);
+        rewards.owned.push(id);
+      }
+      rewards.equipped[item.cat] = id;
+      toast('已兑换并使用 ' + item.name);
+    } else {
+      rewards.equipped[item.cat] = id;
+      toast('已使用 ' + item.name);
+    }
+    save(STORE_REWARDS, rewards);
+    render();
+  } else if (act === 'save-goal') {
+    var goal = parseInt(document.getElementById('setGoal').value, 10);
+    if (!goal || goal < 1) { toast('目标要大于 0'); return; }
+    var ctxGoal = dashboardCtx();
+    ctxGoal.settings.dailyGoal = goal;
+    persistSlot();
+    if (ctxGoal.uid === (activeUser && activeUser.id)) settings = ctxGoal.settings;
+    toast('目标已保存'); render();
+  } else if (act === 'save-pins') {
+    pins = {
+      parent: document.getElementById('pinParent').value.trim() || '1234',
+      teacher: document.getElementById('pinTeacher').value.trim() || '5678'
+    };
+    saveRaw(STORE_PIN, pins); toast('密码已保存');
+  } else if (act === 'parent-award') {
+    addPointsToCtx(dashboardCtx(), 10, '家长奖励'); toast('已奖励 10 积分'); render();
+  } else if (act === 'save-note') {
+    var notePoint = el.getAttribute('data-point');
+    var noteIdx = el.getAttribute('data-index');
+    var taNote = document.getElementById('note-' + noteIdx);
+    var ctxNote = dashboardCtx();
+    ctxNote.teacherNotes[notePoint] = taNote ? taNote.value : '';
+    persistSlot();
+    if (ctxNote.uid === (activeUser && activeUser.id)) teacherNotes = ctxNote.teacherNotes;
+    toast('讲解建议已保存');
+  } else if (act === 'goto-parent') { setPage('parent'); }
+  else if (act === 'goto-teacher') { setPage('teacher'); }
+  else if (act === 'goto-photo') { setPage('photo'); }
+  else if (act === 'goto-duel') { setPage('duel'); }
+  else if (act === 'again') {
+    if (session && session.mode === 'duel') {
+      session = { mode: 'duel', queue: session.queue, index: 0, revealed: false, selected: null, inputVal: '', results: [], newMastered: [], players: session.players, scores: [0, 0] };
+      render();
+    } else if (session) {
+      startSession(session.mode, shuffle(session.queue.map(function (qid) { return questions.find(function (q) { return q.id === qid; }); }).filter(Boolean)));
+    }
+  } else if (act === 'redo') {
+    var q3 = questions.find(function (x) { return x.id === id; });
+    if (q3) startSession('target', [q3]);
+  } else if (act === 'master') {
+    progress[id] = progress[id] || recOf(id);
+    progress[id].mastered = true;
+    save(STORE_P, progress); toast('已归入复习档案'); render();
+  } else if (act === 'unmaster') {
+    progress[id] = progress[id] || recOf(id);
+    progress[id].mastered = false; progress[id].streak = 0;
+    save(STORE_P, progress); toast('已移回错题本'); render();
+  } else if (act === 'remove-rec') {
+    if (confirm('删除这道题的所有作答记录？')) { delete progress[id]; save(STORE_P, progress); render(); }
+  } else if (act === 'print') {
+    window.print();
+  } else if (act === 'export' || act === 'template') {
+    var data = act === 'export' ? questions : [questions[0] || {
+      id: 'demo-1', chapterId: '7s2', type: 'choice', difficulty: 1, point: '有理数加减',
+      stem: '示例题干', options: ['选项A', '选项B', '选项C', '选项D'], answer: 'A', analysis: '示例解析'
+    }];
+    var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
+    var a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = act === 'export' ? '初中数学题库.json' : '题库导入模板.json';
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(a.href); }, 1000);
+  } else if (act === 'export-progress') {
+    var backup = { progress: progress, pointStats: pointStats, studyLog: studyLog, settings: settings, rewards: rewards, teacherNotes: teacherNotes };
+    var b2 = new Blob([JSON.stringify(backup, null, 2)], { type: 'application/json' });
+    var a2 = document.createElement('a');
+    a2.href = URL.createObjectURL(b2);
+    a2.download = '数学刷题库-学习记录备份.json';
+    a2.click();
+    setTimeout(function () { URL.revokeObjectURL(a2.href); }, 1000);
+  } else if (act === 'import-progress') {
+    var ptext = document.getElementById('progressText').value.trim();
+    if (!ptext) { toast('请先粘贴学习记录备份'); return; }
+    try {
+      var backup2 = JSON.parse(ptext);
+      if (!backup2 || typeof backup2 !== 'object' || !backup2.progress) throw new Error('格式不对');
+      progress = backup2.progress || {};
+      pointStats = backup2.pointStats || {};
+      studyLog = backup2.studyLog || [];
+      settings = backup2.settings || settings;
+      rewards = backup2.rewards || rewards;
+      teacherNotes = backup2.teacherNotes || teacherNotes;
+      rewards.equipped = rewards.equipped || { bg: '', hat: '', badge: '' };
+      rewards.owned = rewards.owned || [];
+      rewards.history = rewards.history || [];
+      save(STORE_P, progress); save(STORE_PT, pointStats); save(STORE_LOG, studyLog); save(STORE_S, settings); save(STORE_REWARDS, rewards); save(STORE_NOTES, teacherNotes);
+      toast('学习记录已恢复');
+      render();
+    } catch (err2) { toast('恢复失败：备份格式不正确'); }
+  } else if (act === 'pick-file') {
+    document.getElementById('importFile').click();
+  } else if (act === 'import') {
+    var text = document.getElementById('importText').value.trim();
+    if (!text) { toast('请先粘贴题目 JSON'); return; }
+    try {
+      var arr = JSON.parse(text);
+      if (!Array.isArray(arr)) throw new Error('不是数组');
+      var okCount = 0;
+      arr.forEach(function (q, i) {
+        if (!q || !q.chapterId || !q.stem || !q.answer) return;
+        if (!CHAPTERS.find(function (c) { return c.id === q.chapterId; })) return;
+        q.id = q.id || ('imp-' + Date.now() + '-' + i);
+        q.type = q.type || 'choice';
+        q.difficulty = q.difficulty || 1;
+        q.point = q.point || '未分类';
+        q.analysis = q.analysis || '暂无解析';
+        q.options = q.options || null;
+        var idx = questions.findIndex(function (x) { return x.id === q.id; });
+        if (idx === -1) questions.push(q); else questions[idx] = q;
+        okCount++;
+      });
+      save(STORE_Q, questions);
+      toast('成功导入 ' + okCount + ' 题');
+      render();
+    } catch (err) { toast('导入失败：JSON 格式不正确'); }
+  } else if (act === 'reset-bank') {
+    if (confirm('恢复为内置示例题库？你自行导入的题目将被移除，错题记录保留。')) {
+      questions = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS));
+      save(STORE_Q, questions); render(); toast('已恢复示例题库');
+    }
+  } else if (act === 'goto-home') { setPage('home'); }
+  else if (act === 'goto-practice') { setPage('practice'); }
+  else if (act === 'goto-target') { setPage('target'); }
+  else if (act === 'goto-key') { setPage('key'); }
+  else if (act === 'goto-knowledge') { setPage('knowledge'); }
+  else if (act === 'goto-wrong' || act === 'goto-stats') {
+    if (role !== 'child' && viewUid && activeUser && viewUid !== activeUser.id) switchChild(viewUid);
+    setPage(act === 'goto-wrong' ? 'wrong' : 'stats');
+  }
+});
+
+document.addEventListener('input', function (e) {
+  if (e.target.id === 'kidNameInput' && kidForm) { kidForm.value = e.target.value; return; }
+  if (!session) return;
+  if (e.target.id !== 'answerInput') return;
+  session.inputVal = e.target.value;
+  var has = !!(session.inputVal || '').trim();
+  if (e.target.classList) e.target.classList.toggle('has-value', has);
+  var q = questions.find(function (x) { return x.id === session.queue[session.index]; });
+  var selfGraded = q && q.type !== 'choice' && q.type !== 'fill';
+  var status = document.getElementById('answerStatus');
+  if (status) {
+    if (status.classList) status.classList.toggle('has', has);
+    status.innerHTML = has
+      ? (selfGraded ? '已写入你的解答，可随时修改；写完后对照答案自评' : '已填写：<b>' + esc(session.inputVal) + '</b> · 可继续修改，确认无误后提交')
+      : (selfGraded ? '可以先写出自己的思路，再对照答案自评' : '请先填写答案，输入内容会实时显示');
+  }
+  var submitBtn = document.querySelector('[data-act="submit-fill"]');
+  if (submitBtn) submitBtn.disabled = !has;
+  var clearBtn = document.getElementById('clearAnswerBtn');
+  if (clearBtn) clearBtn.hidden = !has;
+});
+document.addEventListener('keydown', function (e) {
+  if (e.target && e.target.id === 'kidNameInput' && kidForm) {
+    if (e.key === 'Enter') { e.preventDefault(); saveKidForm(); }
+    else if (e.key === 'Escape') { e.preventDefault(); cancelKidForm(); }
+  }
+});
+document.addEventListener('change', function (e) {
+  if (e.target.id === 'dashChild') { viewUid = e.target.value; render(); return; }
+  if (e.target.id === 'kgScope') { mapView.scope = e.target.value; render(); return; }
+  if (e.target.id === 'kgLimit') { mapView.limit = e.target.value; render(); return; }
+  if (e.target.id === 'importFile' && e.target.files && e.target.files[0]) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      var ta = document.getElementById('importText');
+      if (ta) { ta.value = reader.result; toast('文件已载入，请点击“导入题目”'); }
+    };
+    reader.readAsText(e.target.files[0], 'utf-8');
+    e.target.value = '';
+  }
+  if ((e.target.id === 'photoInput' || e.target.id === 'cameraInput') && e.target.files && e.target.files.length) {
+    handlePhotoFiles(e.target.files);
+    e.target.value = '';
+  }
+});
+document.addEventListener('dragover', function (e) {
+  var zone = e.target.closest && e.target.closest('#dropZone');
+  if (zone) { e.preventDefault(); zone.classList.add('dragover'); }
+});
+document.addEventListener('dragleave', function (e) {
+  var zone = e.target.closest && e.target.closest('#dropZone');
+  if (zone) zone.classList.remove('dragover');
+});
+document.addEventListener('drop', function (e) {
+  var zone = e.target.closest && e.target.closest('#dropZone');
+  if (zone) {
+    e.preventDefault();
+    zone.classList.remove('dragover');
+    handlePhotoFiles(e.dataTransfer.files);
+  }
+});
+
+if ('serviceWorker' in navigator && window.location && window.location.protocol !== 'file:') {
+  navigator.serviceWorker.register('./service-worker.js').catch(function () {});
+}
+
+ensureDefaultChild();
+save(STORE_Q, questions);
+render();
