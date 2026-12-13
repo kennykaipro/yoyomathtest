@@ -1,0 +1,24 @@
+[
+  {
+    "id": "7s2-99",
+    "chapterId": "7s2",
+    "type": "choice",
+    "difficulty": 1,
+    "point": "有理数加减",
+    "stem": "计算：(-4) + 7 = （  ）",
+    "options": ["-11", "-3", "3", "11"],
+    "answer": "C",
+    "analysis": "异号两数相加，取绝对值较大的符号，7-4=3。"
+  },
+  {
+    "id": "8s1-99",
+    "chapterId": "8s1",
+    "type": "fill",
+    "difficulty": 1,
+    "point": "勾股定理",
+    "stem": "直角三角形两直角边分别为6和8，斜边长为______。",
+    "options": null,
+    "answer": "10",
+    "analysis": "由勾股定理，斜边平方 = 6² + 8² = 100，所以斜边为10。"
+  }
+]
