@@ -630,11 +630,15 @@ function gradeName(gid) {
   return g ? g.name : gid;
 }
 function activeQuestions() {
-  return questions.filter(function (q) {
+  var mode = sourceMode();
+  var arr = questions.filter(function (q) {
     if (settings.grades.indexOf(gradeOf(q)) === -1) return false;
     if (q.ownerId && (!activeUser || q.ownerId !== activeUser.id)) return false;
+    if (mode === 'real' && !isRealQuestion(q)) return false;
     return true;
   });
+  if (mode === 'realFirst') arr.sort(function (a, b) { return (isExample(a) ? 1 : 0) - (isExample(b) ? 1 : 0); });
+  return arr;
 }
 function recOf(qid) {
   return progress[qid] || { wrong: 0, right: 0, streak: 0, mastered: false, lastWrong: 0, lastRight: 0 };
@@ -1152,6 +1156,10 @@ function pagePhoto() {
         '<label class="field">错误次数<select id="pWrong"><option value="1">1 次</option><option value="2">2 次（进重点复习）</option><option value="3">3 次</option></select></label>' +
       '</div>' +
       '<div class="row" style="margin-top:12px">' +
+        '<label class="field">来源试卷（可选）<input type="text" id="pSrc" placeholder="例如：七上期中卷"></label>' +
+        '<label class="field">原卷题号（可选）<input type="text" id="pSrcNo" placeholder="例如：12"></label>' +
+      '</div>' +
+      '<div class="row" style="margin-top:12px">' +
         '<label class="field" style="flex:1;min-width:200px">题目说明（可选）<input type="text" id="pStem" placeholder="例如：期中卷第12题，忘记变号"></label>' +
         '<label class="field" style="flex:1;min-width:200px">参考答案（可选）<input type="text" id="pAnswer" placeholder="例如：x=3"></label>' +
       '</div>' +
@@ -1308,6 +1316,154 @@ function pageTeacher() {
     }).join('') : '<div class="card empty"><div class="empty-title">暂时没有错题</div>等孩子刷过题或上传照片后再来看。</div>');
 }
 
+
+/* ============================================================
+ * 真题录入 / 题源偏好 / 公式渲染（按题库技能规范）
+ * 纯文本字段保留便于搜索，m 系列字段仅用于显示渲染
+ * ============================================================ */
+var EXAMPLE_IDS = {};
+if (typeof DEFAULT_QUESTIONS !== 'undefined') DEFAULT_QUESTIONS.forEach(function (q) { EXAMPLE_IDS[q.id] = true; });
+function isExample(q) { return !!(q && EXAMPLE_IDS[q.id] && !q.src && !q.srcNo); }
+function isRealQuestion(q) { return !isExample(q); }
+function sourceMode() { return (settings && settings.sourceMode) || 'all'; }
+
+var MFSUB = { '₀': '0', '₁': '1', '₂': '2', '₃': '3', '₄': '4', '₅': '5', '₆': '6', '₇': '7', '₈': '8', '₉': '9', '₊': '+', '₋': '−', 'ₙ': 'n', 'ₓ': 'x' };
+function mfBrace(s, start) {
+  var depth = 0;
+  for (var i = start; i < s.length; i++) {
+    if (s[i] === '{') depth++;
+    else if (s[i] === '}') { depth--; if (depth === 0) return { body: s.slice(start + 1, i), end: i + 1 }; }
+  }
+  return null;
+}
+function mfRender(s) {
+  s = String(s || '');
+  var out = '', i = 0;
+  while (i < s.length) {
+    if (s.slice(i, i + 6) === '\\frac{') {
+      var g1 = mfBrace(s, i + 5);
+      if (g1) {
+        var g2 = mfBrace(s, g1.end);
+        if (g2) { out += '<span class="mfrac"><span>' + mfRender(g1.body) + '</span><span>' + mfRender(g2.body) + '</span></span>'; i = g2.end; continue; }
+      }
+    }
+    if ((s[i] === '^' || s[i] === '_') && s[i + 1] === '{') {
+      var b = mfBrace(s, i + 1);
+      if (b) { var tag = s[i] === '^' ? 'sup' : 'sub'; out += '<' + tag + '>' + mfRender(b.body) + '</' + tag + '>'; i = b.end; continue; }
+    }
+    if (MFSUB[s[i]]) { out += '<sub>' + MFSUB[s[i]] + '</sub>'; i++; continue; }
+    out += s[i]; i++;
+  }
+  return out;
+}
+function fmtQ(q, key) {
+  var mk = { stem: 'mstem', answer: 'mans', analysis: 'msol' }[key];
+  var v = (mk && q[mk]) ? q[mk] : (q[key] || '');
+  return mfRender(esc(v));
+}
+function fmtOpt(q, i) {
+  var mo = q.mopts && q.mopts[i];
+  var v = mo || (q.options && q.options[i]) || '';
+  return mfRender(esc(v));
+}
+function qPhoto(q) { return q.fig || (q.type === 'image' ? q.image : '') || ''; }
+
+/* ---------- 技能题库 HTML（window.QUESTIONS）导入 ---------- */
+function parseBankHtmlQuestions(text) {
+  var m = /window\.QUESTIONS\s*=\s*/.exec(text);
+  if (!m) throw new Error('未找到 window.QUESTIONS 题目数组');
+  var start = text.indexOf('[', m.index);
+  if (start < 0) throw new Error('题目数组起始位置无效');
+  var depth = 0, inStr = false, quote = '', escaped = false;
+  for (var i = start; i < text.length; i++) {
+    var ch = text[i];
+    if (inStr) {
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (ch === quote) inStr = false;
+      continue;
+    }
+    if (ch === '"' || ch === "'") { inStr = true; quote = ch; continue; }
+    if (ch === '[') depth++;
+    else if (ch === ']') { depth--; if (depth === 0) return JSON.parse(text.slice(start, i + 1)); }
+  }
+  throw new Error('题目数组未闭合');
+}
+function bankGradeId(grade) {
+  var g = String(grade || '');
+  if (g.indexOf('七') >= 0) return g.indexOf('下') >= 0 ? '7x' : '7s';
+  if (g.indexOf('八') >= 0) return g.indexOf('下') >= 0 ? '8x' : '8s';
+  if (g.indexOf('九') >= 0) return g.indexOf('下') >= 0 ? '9x' : '9s';
+  return '';
+}
+function bankChapterId(b) {
+  var gid = bankGradeId(b.grade);
+  var kp = String(b.kp || '');
+  if (gid && kp) {
+    var hit = CHAPTERS.find(function (c) { return c.grade === gid && (kp.indexOf(c.name) >= 0 || c.name.indexOf(kp) >= 0 || kp.indexOf(c.name.slice(0, 2)) >= 0); });
+    if (hit) return hit.id;
+  }
+  var fallback = CHAPTERS.find(function (c) { return c.grade === gid; });
+  return fallback ? fallback.id : (CHAPTERS[0] || { id: '7s1' }).id;
+}
+function bankOptions(opts) {
+  if (Array.isArray(opts)) return opts.length ? opts : null;
+  var s = String(opts || '').trim();
+  if (!s) return null;
+  var parts = s.split(/　+|\s{2,}|(?=[A-D][.．、])/).map(function (x) { return x.trim().replace(/^[A-D][.．、]\s*/, ''); }).filter(Boolean);
+  return parts.length >= 2 ? parts : null;
+}
+function mapBankQuestion(b, idx) {
+  var typeMap = { '选择题': 'choice', '填空题': 'fill', '解答题': 'solve' };
+  var diffMap = { '易': 1, '中': 2, '难': 3 };
+  var ans = String(b.ans || '').trim();
+  var note = String(b.note || '').trim();
+  if (!ans) note = (note ? note + '；' : '') + '需核对原卷';
+  var q = {
+    id: 'bank-' + (b.id === undefined ? idx : b.id) + '-' + (b.srcNo || idx),
+    chapterId: bankChapterId(b),
+    type: typeMap[String(b.type || '').trim()] || 'solve',
+    difficulty: diffMap[String(b.diff || '').trim()] || 1,
+    point: String(b.kp || '未分类').trim(),
+    stem: String(b.stem || '').trim(),
+    options: null,
+    answer: ans,
+    analysis: String(b.sol || '').trim(),
+    src: String(b.src || '').trim(),
+    srcNo: b.srcNo === undefined ? '' : String(b.srcNo),
+    score: b.score === undefined ? '' : b.score,
+    note: note,
+    fig: String(b.fig || '').trim()
+  };
+  q.options = bankOptions(b.opts);
+  if (q.type === 'choice' && (!q.options || q.options.length < 2)) q.type = 'solve';
+  ['mstem', 'mopts', 'mans', 'msol'].forEach(function (k) { if (b[k]) q[k] = b[k]; });
+  var ch = CHAPTERS.find(function (c) { return c.id === q.chapterId; });
+  if (ch && bankGradeId(b.grade) && ch.grade !== bankGradeId(b.grade)) {
+    q.note = (q.note ? q.note + '；' : '') + '章节按年级兜底，需核对';
+  }
+  return q;
+}
+function importBankHtml(text) {
+  var arr = parseBankHtmlQuestions(text);
+  if (!Array.isArray(arr)) throw new Error('题目数据不是数组');
+  var added = 0, skipped = 0, needCheck = 0;
+  arr.forEach(function (b, i) {
+    if (!b || !String(b.stem || '').trim()) { skipped++; return; }
+    var q = mapBankQuestion(b, i);
+    if (questions.some(function (x) { return x.id === q.id; })) {
+      var n = 2;
+      while (questions.some(function (x) { return x.id === q.id + '-' + n; })) n++;
+      q.id = q.id + '-' + n;
+    }
+    questions.push(q);
+    added++;
+    if (!q.answer) needCheck++;
+  });
+  save(STORE_Q, questions);
+  return { added: added, skipped: skipped, needCheck: needCheck, total: arr.length };
+}
+
 function questionItem(q, showActions, ctx) {
   var r = ctx ? recInCtx(ctx, q.id) : recOf(q.id);
   var other = !!(ctx && activeUser && ctx.uid !== activeUser.id);
@@ -1325,8 +1481,12 @@ function questionItem(q, showActions, ctx) {
       '<button class="btn btn-sm btn-danger" data-act="remove-rec" data-id="' + esc(q.id) + '">删除记录</button></div>';
   }
   var photo = q.type === 'image' && q.image ? '<div><img class="photo-thumb" src="' + esc(q.image) + '"> <a class="small" href="' + esc(q.image) + '" target="_blank" rel="noopener">查看原图</a></div>' : '';
-  return '<div class="list-item"><div class="list-meta">' + tags + '</div><div class="list-stem">' + esc(q.stem) + '</div>' + photo +
-    '<div class="small muted">正确答案：' + esc(q.answer || '（自行核对图片）') + ' · 上次错误：' + dateStr(r.lastWrong) + '</div>' + actions + '</div>';
+  return '<div class="list-item"><div class="list-meta">' + tags + (q.src ? '<span class="tag green">真题</span>' : '') + (q.note ? '<span class="tag amber">需核对</span>' : '') + '</div>' +
+    '<div class="list-stem">' + fmtQ(q, 'stem') + '</div>' + (photo || (qPhoto(q) ? '<div><img class="q-photo" src="' + esc(qPhoto(q)) + '"></div>' : '')) +
+    '<div class="small muted">正确答案：' + (q.answer ? fmtQ(q, 'answer') : '（自行核对图片）') +
+    (q.src ? ' · 来源：' + esc(q.src) + (q.srcNo ? ' 第' + esc(q.srcNo) + '题' : '') : '') +
+    (q.note ? ' · ' + esc(q.note) : '') +
+    ' · 上次错误：' + dateStr(r.lastWrong) + '</div>' + actions + '</div>';
 }
 function selectOpts(items, current) {
   return items.map(function (x) {
@@ -1370,15 +1530,15 @@ function wrongPaperBody(list, withAnswer) {
     var typeName = { choice: '选择题', fill: '填空题', solve: '解答题', image: '图片题' }[q.type] || '题目';
     var html = '<div class="paper-q"><div class="paper-title">' + (i + 1) + '. [' + esc(pointOf(q)) + '] ' + typeName +
       '　错 ' + (r.wrong || 0) + ' 次' + (r.starred ? '　★重点' : '') + '</div>' +
-      '<div class="paper-stem">' + esc(q.stem || '（见题目图片）') + '</div>';
-    if (q.type === 'image' && q.image) html += '<img class="paper-img" src="' + esc(q.image) + '" alt="题目图片">';
+      '<div class="paper-stem">' + (q.stem ? fmtQ(q, 'stem') : '（见题目图片）') + '</div>';
+    var pimg = qPhoto(q); if (pimg) html += '<img class="paper-img" src="' + esc(pimg) + '" alt="题目图片">';
     if (q.type === 'choice' && q.options && q.options.length) {
       html += '<div class="paper-options">' + q.options.map(function (o, j) {
-        return '<div>' + String.fromCharCode(65 + j) + '. ' + esc(o) + '</div>';
+        return '<div>' + String.fromCharCode(65 + j) + '. ' + fmtOpt(q, j) + '</div>';
       }).join('') + '</div>';
     }
     if (withAnswer) {
-      html += '<div class="paper-ans"><b>答案：</b>' + esc(q.answer || '（请对照图片）') + '<br><b>解析：</b>' + esc(q.analysis || '暂无解析') + '</div>';
+      html += '<div class="paper-ans"><b>答案：</b>' + (q.answer ? fmtQ(q, 'answer') : '（请对照图片 / 需核对原卷）') + '<br><b>解析：</b>' + (q.analysis ? fmtQ(q, 'analysis') : '暂无解析') + (q.note ? '<br><b>备注：</b>' + esc(q.note) : '') + '</div>';
     } else {
       html += '<div class="paper-blank">答：________________________________________________</div>';
     }
@@ -1393,7 +1553,7 @@ function wrongPaperHtml(list, withAnswer) {
     '.paper-q{border-top:1px dashed #d1d5db;padding:16px 0;page-break-inside:avoid}.paper-title{font-weight:600;font-size:14px;margin-bottom:8px}' +
     '.paper-stem{white-space:pre-wrap;margin-bottom:8px}.paper-options{margin:6px 0 6px 18px}.paper-options div{margin:2px 0}' +
     '.paper-img{max-width:100%;max-height:360px;display:block;margin:8px 0}.paper-ans{background:#f3f7ff;border-radius:8px;padding:10px;margin-top:10px;font-size:13px}' +
-    '.paper-blank{margin-top:12px;color:#9aa3b2}@media print{body{margin:0}}</style></head><body>' +
+    '.paper-blank{margin-top:12px;color:#9aa3b2}.mfrac{display:inline-flex;flex-direction:column;vertical-align:middle;text-align:center;margin:0 3px}.mfrac>span:first-child{border-bottom:1px solid currentColor;padding:0 4px}.mfrac>span:last-child{padding:0 4px}sup,sub{font-size:.75em}@media print{body{margin:0}}</style></head><body>' +
     wrongPaperBody(list, withAnswer) + '</body></html>';
 }
 function exportWrong(list, format) {
@@ -1763,6 +1923,8 @@ function pageStats() {
 function pageBank() {
   var used = 0;
   try { for (var k in localStorage) if (Object.prototype.hasOwnProperty.call(localStorage, k)) used += (localStorage[k] || '').length; } catch (e) { used = 0; }
+  var realCount = questions.filter(isRealQuestion).length;
+  var exampleCount = questions.length - realCount;
   var counts = GRADES.map(function (g) {
     var n = questions.filter(function (q) { return gradeOf(q) === g.id; }).length;
     return '<div class="stat-line"><span>' + g.name + '</span><span>' + n + ' 题</span></div>';
@@ -1770,13 +1932,19 @@ function pageBank() {
   return '' +
     '<div class="grid grid-2">' +
       '<div class="card"><div class="card-head"><div class="card-title">题库概况</div><span class="card-sub">共 ' + questions.length + ' 题</span></div>' + counts +
+        '<div class="stat-line"><span>实际录入题（照片 / 真题）</span><span>' + realCount + ' 题</span></div>' +
+        '<div class="stat-line"><span>内置示例题</span><span>' + exampleCount + ' 题</span></div>' +
         '<div class="stat-line"><span>本地存储占用</span><span>约 ' + (used / 1024).toFixed(1) + ' KB</span></div>' +
+        '<div class="row" style="margin-top:10px"><label class="field">题源偏好<select id="sourceMode">' +
+          selectOpts([['all', '全部题目'], ['realFirst', '实际录入题优先'], ['real', '仅实际录入题']], sourceMode()) +
+        '</select></label><span class="card-sub">选“仅实际录入题”后，刷题、错题本和定向测试都不再出现编撰的示例题。</span></div>' +
         '<div class="small muted" style="margin-top:8px">照片已压缩保存；如果占用接近浏览器上限，请导出备份后清理旧照片。</div>' +
         '<div class="hr"></div><div class="row"><button class="btn btn-sm" data-act="export">导出全部题目</button><button class="btn btn-sm" data-act="template">下载导入模板</button><button class="btn btn-sm btn-danger" data-act="reset-bank">恢复示例题库</button></div>' +
       '</div>' +
       '<div class="card"><div class="card-head"><div class="card-title">导入题目</div><span class="card-sub">追加或覆盖同 id 题目</span></div>' +
         '<div class="field" style="width:100%">粘贴 JSON 数组到下方（字段说明见规划说明）<textarea id="importText" placeholder=\'[{"id":"7s2-99","chapterId":"7s2","type":"choice","difficulty":1,"point":"有理数加减","stem":"题目内容","options":["A","B","C","D"],"answer":"A","analysis":"解析"}]\'></textarea></div>' +
-        '<div class="row" style="margin-top:10px"><button class="btn btn-primary" data-act="import">导入题目</button><button class="btn" data-act="pick-file">选择 JSON 文件</button><input type="file" id="importFile" accept=".json,application/json" style="display:none"></div>' +
+        '<div class="row" style="margin-top:10px"><button class="btn btn-primary" data-act="import">导入题目</button><button class="btn" data-act="pick-file">选择 JSON 文件</button><button class="btn" data-act="pick-bank-html">从题库 HTML 导入</button><input type="file" id="importFile" accept=".json,application/json" style="display:none"><input type="file" id="bankHtmlFile" accept=".html,text/html" style="display:none"></div>' +
+        '<div class="small muted" style="margin-top:8px">支持按题库技能生成的单文件 HTML 题库（window.QUESTIONS）；只追加不覆盖已有题目，答案留空的会标注“需核对原卷”。</div>' +
       '</div>' +
     '</div>' +
     '<div class="card"><div class="card-head"><div><div class="card-title">学习记录备份</div><div class="card-sub">错题、掌握状态、作答记录与年级设置都可以导出保存</div></div></div>' +
@@ -1801,6 +1969,7 @@ function pageGuide() {
           '<div class="guide-block"><h4>7. 鼓励与互动</h4><ul><li>每轮结束显示鼓励语，减少挫败感</li><li>同桌竞技：两人轮流答题比得分</li><li>积分兑换背景、发饰、徽章，装扮自己的形象</li></ul></div>' +
           '<div class="guide-block"><h4>8. 知识点图谱</h4><ul><li>按知识点分组错题，显示掌握进度与关联章节</li><li>拓扑图标出高频、薄弱和已掌握节点</li><li>自动生成简洁复习建议与阶段进步总结</li></ul></div>' +
           '<div class="guide-block"><h4>9. 数据与备份</h4><ul><li>正确率、作答记录、薄弱知识点排行</li><li>题库与学习记录分别支持 JSON 导出 / 恢复</li></ul></div>' +
+          '<div class="guide-block"><h4>10. 真题录入与题源</h4><ul><li>内置题是示例题，可在题库管理设为仅实际录入题</li><li>拍照录入可填来源试卷与原卷题号，答案留空会标注需核对原卷</li><li>支持导入技能题库 HTML（window.QUESTIONS），只追加不覆盖</li><li>公式按规范显示水平分数、上下标，答案与解析禁止编造</li></ul></div>' +
         '</div>' +
       '</div>' +
     '</div>' +
@@ -1812,7 +1981,7 @@ function pageGuide() {
       '<li>云端同步：账号登录、多设备进度同步、老师端跨班查看。</li>' +
     '</ul></div>' +
     '<div class="card"><div class="card-title">题目数据字段</div><div class="small muted">' +
-      'id · chapterId · type（choice/fill/solve/image）· difficulty · point · stem · options · answer · analysis · image（图片题的压缩数据）。<br>章节 id 见 js/data.js 中的 CHAPTERS。导入题目时 chapterId 必须已存在。' +
+      'id · chapterId · type（choice/fill/solve/image）· difficulty · point · stem · options · answer · analysis · image（图片题压缩数据）· src（来源试卷）· srcNo（原卷题号）· score（分值）· note（需核对原卷等备注）· fig（真题配图）· mstem/mopts/mans/msol（公式显示字段）。<br>章节 id 见 js/data.js 中的 CHAPTERS。导入题目时 chapterId 必须已存在；答案不确定请留空并注明需核对原卷，不要编造。' +
     '</div></div>';
 }
 function buildPracticeQueue() {
@@ -1891,8 +2060,8 @@ function pageSession() {
     '<div class="card-sub">' + modeLabel + ' · ' + (session.index + 1) + ' / ' + session.queue.length + '</div></div>' + duelInfo +
     '<div class="progress-line" style="margin:12px 0 4px"><i style="width:' + Math.round(session.index / session.queue.length * 100) + '%"></i></div>' +
     (session.mode === 'target' ? '<div class="small muted" style="margin-top:8px">当前知识点连对进度：' + (p.streak || 0) + ' / 3</div>' : '') +
-    (q.type === 'image' && q.image ? '<img class="q-photo" src="' + esc(q.image) + '">' : '') +
-    '<div class="stem">' + esc(q.stem || '请看图片作答') + '</div>';
+    (qPhoto(q) ? '<img class="q-photo" src="' + esc(qPhoto(q)) + '">' : '') +
+    '<div class="stem">' + (q.stem ? fmtQ(q, 'stem') : '请看图片作答') + '</div>';
   var body = '';
   if (q.type === 'choice') {
     body = (q.options || []).map(function (o, i) {
@@ -1905,7 +2074,7 @@ function pageSession() {
         if (picked) cls += (key === q.answer ? ' picked' : ' wrong picked');
         cls += ' disabled';
       }
-      return '<div class="' + cls + '" data-act="opt" data-opt="' + key + '"><span class="key">' + key + '</span><span>' + esc(o) + '</span>' +
+      return '<div class="' + cls + '" data-act="opt" data-opt="' + key + '"><span class="key">' + key + '</span><span>' + fmtOpt(q, i) + '</span>' +
         (picked ? '<span class="pick-mark">' + (session.revealed ? '你选的' : '已选') + '</span>' : '') + '</div>';
     }).join('');
     if (!session.revealed) {
@@ -1933,7 +2102,7 @@ function pageSession() {
           ? '<button class="btn btn-green" data-act="self" data-ok="1">对照答案后：我答对了</button><button class="btn btn-danger" data-act="self" data-ok="0">对照答案后：我答错了</button>'
           : '<button class="btn btn-primary" data-act="show-answer">我写完了，显示参考答案</button>') +
         '<button class="btn" data-act="clear-answer" id="clearAnswerBtn"' + (hasText ? '' : ' hidden') + '>清空重写</button></div>' +
-        (session.answerShown ? '<div class="answer-preview"><b>参考答案</b><div>' + esc(q.answer || '请对照图片核对') + '</div>' + (q.analysis ? '<div class="small muted">解析：' + esc(q.analysis) + '</div>' : '') + '</div>' : ''));
+        (session.answerShown ? '<div class="answer-preview"><b>参考答案</b><div>' + (q.answer ? fmtQ(q, 'answer') : '请对照图片核对') + '</div>' + (q.analysis ? '<div class="small muted">解析：' + fmtQ(q, 'analysis') + '</div>' : '') + (q.note ? '<div class="small muted">备注：' + esc(q.note) + '</div>' : '') + '</div>' : ''));
   }
   var fb = '';
   if (session.revealed) {
@@ -1941,7 +2110,7 @@ function pageSession() {
     var extra = session.mode === 'target' ? ('　同类知识点连对 ' + ((pointStats[pointOf(q)] || {}).streak || 0) + ' / 3') : '';
     fb = '<div class="feedback ' + (ok ? 'ok' : 'no') + '"><b>' + (ok ? '回答正确' : '回答错误') + extra + '</b>' +
       '<div>' + chosenAnswerText(q) + '</div>' +
-      '正确答案：' + esc(q.answer || '请对照图片核对') + '<br>解析：' + esc(q.analysis || '暂无解析，建议请家长或老师讲解。') + '</div>' +
+      '正确答案：' + (q.answer ? fmtQ(q, 'answer') : '请对照图片核对') + '<br>解析：' + (q.analysis ? fmtQ(q, 'analysis') : '暂无解析，建议请家长或老师讲解。') + (q.note ? '<br>备注：' + esc(q.note) : '') + '</div>' +
       '<div class="row" style="margin-top:14px"><button class="btn btn-primary" data-act="next">' + (session.index + 1 >= session.queue.length ? '查看结果' : '下一题') + '</button></div>';
   }
   return head + body + fb + '</div>';
@@ -2202,13 +2371,16 @@ document.addEventListener('click', function (e) {
     var stemText = (document.getElementById('pStem').value || '').trim();
     var answerText = (document.getElementById('pAnswer').value || '').trim();
     var analysisText = (document.getElementById('pAnalysis').value || '').trim();
+    var srcText = (document.getElementById('pSrc') && document.getElementById('pSrc').value || '').trim();
+    var srcNoText = (document.getElementById('pSrcNo') && document.getElementById('pSrcNo').value || '').trim();
     var stamp = Date.now();
     photoDrafts.forEach(function (d, i) {
       var nid = 'photo-' + stamp + '-' + i;
       questions.push({
         id: nid, chapterId: chapterId, type: 'image', difficulty: 1, point: pointText,
         stem: stemText || '试卷 / 作业错题（见图片）', options: null,
-        answer: answerText, analysis: analysisText, image: d.data
+        answer: answerText, analysis: analysisText, image: d.data,
+        src: srcText, srcNo: srcNoText, score: '', note: answerText ? '' : '需核对原卷'
       });
       progress[nid] = { wrong: wrongTimes, right: 0, streak: 0, mastered: false, lastWrong: Date.now(), attempts: 0 };
     });
@@ -2289,7 +2461,8 @@ document.addEventListener('click', function (e) {
   } else if (act === 'export' || act === 'template') {
     var data = act === 'export' ? questions : [questions[0] || {
       id: 'demo-1', chapterId: '7s2', type: 'choice', difficulty: 1, point: '有理数加减',
-      stem: '示例题干', options: ['选项A', '选项B', '选项C', '选项D'], answer: 'A', analysis: '示例解析'
+      stem: '示例题干', options: ['选项A', '选项B', '选项C', '选项D'], answer: 'A', analysis: '示例解析',
+      src: '七上期中卷', srcNo: '12', score: 4, note: '', mstem: ''
     }];
     var blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     var a = document.createElement('a');
@@ -2324,6 +2497,8 @@ document.addEventListener('click', function (e) {
       toast('学习记录已恢复');
       render();
     } catch (err2) { toast('恢复失败：备份格式不正确'); }
+  } else if (act === 'pick-bank-html') {
+    document.getElementById('bankHtmlFile').click();
   } else if (act === 'pick-file') {
     document.getElementById('importFile').click();
   } else if (act === 'import') {
@@ -2334,7 +2509,7 @@ document.addEventListener('click', function (e) {
       if (!Array.isArray(arr)) throw new Error('不是数组');
       var okCount = 0;
       arr.forEach(function (q, i) {
-        if (!q || !q.chapterId || !q.stem || !q.answer) return;
+        if (!q || !q.chapterId || !q.stem) return;
         if (!CHAPTERS.find(function (c) { return c.id === q.chapterId; })) return;
         q.id = q.id || ('imp-' + Date.now() + '-' + i);
         q.type = q.type || 'choice';
@@ -2342,6 +2517,7 @@ document.addEventListener('click', function (e) {
         q.point = q.point || '未分类';
         q.analysis = q.analysis || '暂无解析';
         q.options = q.options || null;
+        if (!q.answer) q.note = q.note || '需核对原卷';
         var idx = questions.findIndex(function (x) { return x.id === q.id; });
         if (idx === -1) questions.push(q); else questions[idx] = q;
         okCount++;
@@ -2397,6 +2573,19 @@ document.addEventListener('change', function (e) {
   if (e.target.id === 'dashChild') { viewUid = e.target.value; render(); return; }
   if (e.target.id === 'kgScope') { mapView.scope = e.target.value; render(); return; }
   if (e.target.id === 'kgLimit') { mapView.limit = e.target.value; render(); return; }
+  if (e.target.id === 'sourceMode') { settings.sourceMode = e.target.value; save(STORE_S, settings); toast('题源偏好已保存'); render(); return; }
+  if (e.target.id === 'bankHtmlFile' && e.target.files && e.target.files[0]) {
+    var bhReader = new FileReader();
+    bhReader.onload = function () {
+      try {
+        var res = importBankHtml(String(bhReader.result));
+        toast('已追加 ' + res.added + ' 道真题' + (res.needCheck ? '，其中 ' + res.needCheck + ' 道答案需核对原卷' : '') + (res.skipped ? '，跳过 ' + res.skipped + ' 条' : ''));
+        render();
+      } catch (errBh) { toast('题库 HTML 导入失败：' + (errBh.message || '格式不正确')); }
+    };
+    bhReader.readAsText(e.target.files[0], 'utf-8');
+    e.target.value = '';
+  }
   if (e.target.id === 'importFile' && e.target.files && e.target.files[0]) {
     var reader = new FileReader();
     reader.onload = function () {
