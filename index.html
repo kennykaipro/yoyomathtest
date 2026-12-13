@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+<meta name="theme-color" content="#3b6ef6">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
+<meta name="apple-mobile-web-app-title" content="数学刷题库">
+<title>初中数学刷题库 · 北师大版</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div class="layout">
+  <aside class="sidebar">
+    <div class="brand">
+      <div class="brand-mark">数</div>
+      <div>
+        <div class="brand-title">数学刷题库</div>
+        <div class="brand-sub">北师大版 7-9 年级</div>
+      </div>
+    </div>
+
+    <div class="nav-group-label">学习</div>
+    <nav class="nav" id="nav">
+      <button class="nav-item active" data-page="home" data-roles="child,parent,teacher"><span class="dot"></span>学习面板</button>
+      <button class="nav-item" data-page="practice" data-roles="child"><span class="dot"></span>刷题中心</button>
+      <button class="nav-item" data-page="photo" data-roles="child,parent,teacher"><span class="dot"></span>拍照录错题</button>
+      <button class="nav-item" data-page="wrong" data-roles="child,parent,teacher"><span class="dot"></span>错题本 <span class="badge" id="navWrong">0</span></button>
+      <button class="nav-item" data-page="knowledge" data-roles="child,parent,teacher"><span class="dot"></span>知识点图谱</button>
+      <button class="nav-item" data-page="target" data-roles="child"><span class="dot"></span>常错题定向测试</button>
+      <button class="nav-item" data-page="key" data-roles="child,parent,teacher"><span class="dot"></span>期中期末重点复习</button>
+      <button class="nav-item" data-page="archive" data-roles="child,parent"><span class="dot"></span>复习档案</button>
+    </nav>
+
+    <div class="nav-group-label">互动</div>
+    <nav class="nav">
+      <button class="nav-item" data-page="duel" data-roles="child"><span class="dot"></span>同桌竞技</button>
+      <button class="nav-item" data-page="rewards" data-roles="child"><span class="dot"></span>我的小铺</button>
+    </nav>
+
+    <div class="nav-group-label">管理</div>
+    <nav class="nav">
+      <button class="nav-item" data-page="parent" data-roles="parent"><span class="dot"></span>家长看板</button>
+      <button class="nav-item" data-page="teacher" data-roles="teacher"><span class="dot"></span>老师看板</button>
+      <button class="nav-item" data-page="stats" data-roles="parent,teacher"><span class="dot"></span>学习数据</button>
+      <button class="nav-item" data-page="bank" data-roles="parent"><span class="dot"></span>题库管理</button>
+      <button class="nav-item" data-page="guide" data-roles="child,parent,teacher"><span class="dot"></span>规划说明</button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="foot-line">数据保存在本机浏览器</div>
+      <div class="foot-line" id="footCount">题库 0 题</div>
+      <div class="foot-line" id="footRole">当前视图：孩子</div>
+    </div>
+  </aside>
+
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-title" id="pageTitle">学习面板</div>
+      <div class="grade-area">
+        <div class="points-pill" id="pointsPill">积分 0</div>
+        <div class="kid-switcher" id="kidSwitcher"></div>
+        <button class="icon-btn" data-act="admin-open" aria-label="设置" title="设置">⚙</button>
+        <span class="grade-label">当前年级</span>
+        <div class="grade-chips" id="gradeChips"></div>
+      </div>
+    </header>
+    <section class="content" id="app"></section>
+  </main>
+</div>
+
+<div class="admin-panel" id="adminPanel" hidden>
+  <div class="admin-panel-head">
+    <div class="card-title">后台设置</div>
+    <button class="btn btn-sm" data-act="admin-close">关闭</button>
+  </div>
+  <div class="small muted" style="margin-bottom:14px">供家长 / 老师使用，切换身份需输入对应口令，孩子端默认不展示。</div>
+  <div class="role-switch" id="roleSwitch">
+    <button class="chip on" data-role="child">孩子</button>
+    <button class="chip" data-role="parent">家长</button>
+    <button class="chip" data-role="teacher">老师</button>
+  </div>
+</div>
+
+<div class="toast" id="toast"></div>
+<div id="printArea"></div>
+
+<script src="js/data.js"></script>
+<script src="js/app.js"></script>
+</body>
+</html>
