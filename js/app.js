@@ -944,6 +944,7 @@ function setPage(page) {
   window.scrollTo(0, 0);
 }
 function render() {
+  if (cameraState.active && currentPage !== 'photo') stopCamera();
   if (!roleAllowed(currentPage, role)) currentPage = role === 'parent' ? 'parent' : (role === 'teacher' ? 'teacher' : 'home');
   document.getElementById('pageTitle').textContent = PAGE_TITLE[currentPage] || '学习面板';
   document.querySelectorAll('.nav-item[data-page]').forEach(function (b) {
@@ -983,6 +984,7 @@ function render() {
     case 'session': html = pageSession(); break;
   }
   app.innerHTML = html;
+  attachCameraPreview();
 }
 function metric(label, value, note, color) {
   return '<div class="metric ' + (color || '') + '"><div class="metric-label">' + label + '</div><div class="metric-value">' + value + '</div><div class="metric-note">' + (note || '') + '</div></div>';
@@ -1042,12 +1044,104 @@ function pagePractice() {
     '</div>';
 }
 
+/* ---------- 摄像头拍照（桌面 / 手机通用） ---------- */
+var cameraState = { active: false, stream: null, error: '', starting: false, mode: '' };
+function stopCamera() {
+  if (cameraState.stream) {
+    try { (cameraState.stream.getTracks() || []).forEach(function (t) { t.stop(); }); } catch (e) {}
+  }
+  cameraState.stream = null;
+  cameraState.active = false;
+  cameraState.starting = false;
+}
+function attachCameraPreview() {
+  if (!cameraState.active || !cameraState.stream || currentPage !== 'photo') return;
+  var v = document.getElementById('cameraPreview');
+  if (!v) return;
+  try {
+    if (v.srcObject !== cameraState.stream) v.srcObject = cameraState.stream;
+    if (v.play) { var p = v.play(); if (p && p.catch) p.catch(function () {}); }
+  } catch (e) {}
+}
+function startCamera() {
+  if (cameraState.active) return;
+  var md = navigator.mediaDevices;
+  if (!md || !md.getUserMedia) {
+    cameraState.error = '这个地址不能调用摄像头。电脑请用 start-server.bat 打开 localhost 版，或直接访问 https 线上版；也可以点“从相册 / 文件选择”。';
+    render();
+    toast(cameraState.error);
+    return;
+  }
+  cameraState.starting = true;
+  cameraState.error = '';
+  render();
+  md.getUserMedia({ video: { facingMode: { ideal: 'environment' }, width: { ideal: 1920 }, height: { ideal: 1080 } }, audio: false })
+    .then(function (stream) {
+      cameraState.stream = stream;
+      cameraState.active = true;
+      cameraState.starting = false;
+      cameraState.mode = 'live';
+      render();
+      attachCameraPreview();
+      toast('摄像头已打开，对准题目后点“拍下这一张”');
+    })
+    .catch(function (err) {
+      cameraState.starting = false;
+      var name = err && err.name;
+      if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+        cameraState.error = '摄像头权限被拒绝，请在浏览器地址栏的站点权限里允许摄像头后重试。';
+      } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+        cameraState.error = '没有检测到摄像头，请检查设备连接，或改用“从相册 / 文件选择”。';
+      } else if (name === 'NotReadableError' || name === 'TrackStartError') {
+        cameraState.error = '摄像头被其他程序占用，关掉其他视频软件后重试。';
+      } else {
+        cameraState.error = '无法打开摄像头：' + (err && err.message ? err.message : '未知原因') + '。可改用“从相册 / 文件选择”。';
+      }
+      render();
+      toast(cameraState.error);
+    });
+}
+function captureCamera() {
+  var v = document.getElementById('cameraPreview');
+  if (cameraState.active && (!v || !v.videoWidth)) { toast('画面还没准备好，稍等一下再拍'); return; }
+  var canvas = document.createElement('canvas');
+  var w = v.videoWidth, h = v.videoHeight;
+  var scale = Math.min(1, 1400 / Math.max(w, h));
+  canvas.width = Math.max(1, Math.round(w * scale));
+  canvas.height = Math.max(1, Math.round(h * scale));
+  var c2 = canvas.getContext('2d');
+  c2.fillStyle = '#fff';
+  c2.fillRect(0, 0, canvas.width, canvas.height);
+  c2.drawImage(v, 0, 0, canvas.width, canvas.height);
+  var data = canvas.toDataURL('image/jpeg', 0.72);
+  photoDrafts.push({ data: data });
+  render();
+  attachCameraPreview();
+  toast('已拍下一张，可继续拍或关闭摄像头');
+}
+function cameraNotice() {
+  if (cameraState.error) return '<div class="notice camera-notice">' + esc(cameraState.error) + '</div>';
+  return '';
+}
+
 function pagePhoto() {
   var chapterOpts = CHAPTERS.filter(function (c) { return settings.grades.indexOf(c.grade) !== -1; });
+  var cameraHtml = cameraState.active ?
+    '<div class="camera-box"><video id="cameraPreview" class="camera-preview" autoplay playsinline muted></video>' +
+      '<div class="row" style="margin-top:10px"><button class="btn btn-primary" data-act="camera-capture">拍下这一张</button>' +
+      '<button class="btn" data-act="camera-close">关闭摄像头</button>' +
+      '<span class="card-sub">拍好后可在下方继续填写题目信息</span></div></div>' :
+    (cameraState.starting ? '<div class="notice">正在打开摄像头，请在浏览器提示里点“允许”…</div>' : '');
   return '' +
-    '<div class="card"><div class="card-head"><div><div class="card-title">把试卷 / 作业错题拍进来</div><div class="card-sub">手机、iPad 可直接调用摄像头；电脑可拖拽图片或点击选择</div></div></div>' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">把试卷 / 作业错题拍进来</div><div class="card-sub">电脑可打开摄像头实时拍照，手机 / iPad 用系统相机；也可拖拽图片或选择文件</div></div></div>' +
+      cameraNotice() +
       '<div class="drop-zone" id="dropZone"><div class="drop-zone-title">拖拽题目照片到这里</div><div>支持 JPG / PNG，自动压缩后保存在本机</div></div>' +
-      '<div class="row" style="margin-top:12px"><button class="btn btn-primary" data-act="take-photo">调用摄像头拍照</button><button class="btn" data-act="pick-photo">从相册 / 文件选择</button><input type="file" id="cameraInput" accept="image/*" capture="environment" style="display:none"><input type="file" id="photoInput" accept="image/*" multiple style="display:none"></div>' +
+      cameraHtml +
+      '<div class="row" style="margin-top:12px">' +
+        (cameraState.active ? '' : '<button class="btn btn-primary" data-act="take-photo"' + (cameraState.starting ? ' disabled' : '') + '>打开摄像头拍照</button>') +
+        '<button class="btn" data-act="take-photo-native">手机 / iPad 系统相机</button>' +
+        '<button class="btn" data-act="pick-photo">从相册 / 文件选择</button>' +
+        '<input type="file" id="cameraInput" accept="image/*" capture="environment" style="display:none"><input type="file" id="photoInput" accept="image/*" multiple style="display:none"></div>' +
       (photoDrafts.length ? '<div class="photo-thumbs">' + photoDrafts.map(function (d, i) { return '<div><img class="photo-thumb" src="' + esc(d.data) + '"><button class="btn btn-sm btn-danger" data-act="remove-photo" data-index="' + i + '">移除</button></div>'; }).join('') + '</div>' : '<div class="photo-note">还没有添加图片，先拍一张吧。</div>') +
     '</div>' +
     '<div class="card"><div class="card-head"><div class="card-title">题目信息</div><span class="card-sub">这些信息帮助后续按年级、章节和知识点复习</span></div>' +
@@ -1697,7 +1791,7 @@ function pageGuide() {
       '<div class="grid grid-2" style="margin-top:14px">' +
         '<div>' +
           '<div class="guide-block"><h4>1. 刷题与答题交互</h4><ul><li>年级多选，章节 / 题型 / 难度 / 题量筛选</li><li>选择点选即高亮，提交前可改选或清除，再确认提交</li><li>填空实时显示已填内容；图片 / 解答题先看答案再自评</li><li>提交后统一显示你的作答、正确答案与解析；答错自动收集</li></ul></div>' +
-          '<div class="guide-block"><h4>2. 照片错题录入</h4><ul><li>手机 / iPad 拍照，或电脑拖拽、选择图片</li><li>自动压缩后保存到本地，按章节和知识点归档</li><li>图片题进入错题本和定向测试，先显示答案再自评</li></ul></div>' +
+          '<div class="guide-block"><h4>2. 照片错题录入</h4><ul><li>电脑打开摄像头实时预览拍照，手机 / iPad 用系统相机</li><li>也支持拖拽、从相册或文件选择；离开页面自动关闭摄像头</li><li>自动压缩后按章节和知识点归档，进入错题本和定向测试</li></ul></div>' +
           '<div class="guide-block"><h4>3. 定向测试与归档</h4><ul><li>一键测试全部常错题，可按知识点筛选</li><li>同类知识点连对 3 次自动归入复习档案</li><li>答错清零连续计数，题目连对 3 次也归档</li></ul></div>' +
         '</div>' +
         '<div>' +
@@ -2085,14 +2179,23 @@ document.addEventListener('click', function (e) {
   } else if (act === 'start-duel') {
     startDuel();
   } else if (act === 'take-photo') {
+    startCamera();
+  } else if (act === 'take-photo-native') {
     document.getElementById('cameraInput').click();
+  } else if (act === 'camera-capture') {
+    captureCamera();
+  } else if (act === 'camera-close') {
+    stopCamera();
+    render();
   } else if (act === 'pick-photo') {
-    if (document.getElementById('photoInput')) document.getElementById('photoInput').click();
+    var pInput = document.getElementById('photoInput');
+    if (pInput) pInput.click();
     else document.getElementById('importFile').click();
   } else if (act === 'remove-photo') {
     photoDrafts.splice(parseInt(el.getAttribute('data-index'), 10), 1);
     render();
   } else if (act === 'save-photos') {
+    stopCamera();
     var chapterId = document.getElementById('pChapter').value;
     var pointText = (document.getElementById('pPoint').value || '').trim() || '拍照错题';
     var wrongTimes = parseInt(document.getElementById('pWrong').value, 10) || 1;
