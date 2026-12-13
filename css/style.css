@@ -309,6 +309,11 @@ input.has-value, textarea.has-value { border-color: var(--primary); background: 
 .camera-box { margin-top: 12px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--surface-2); }
 .camera-preview { display: block; width: 100%; max-height: 380px; border-radius: 10px; background: #1c2333; object-fit: contain; }
 .camera-notice { margin-top: 10px; }
+.mfrac { display: inline-flex; flex-direction: column; vertical-align: middle; text-align: center; margin: 0 3px; line-height: 1.15; }
+.mfrac > span:first-child { border-bottom: 1px solid currentColor; padding: 0 4px; }
+.mfrac > span:last-child { padding: 0 4px; }
+.stem sup, .stem sub, .list-stem sup, .list-stem sub, .option sup, .option sub,
+.feedback sup, .feedback sub, .answer-preview sup, .answer-preview sub { font-size: .75em; }
 
 .avatar-wrap { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
 .avatar-stage {
