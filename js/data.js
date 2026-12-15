@@ -52,7 +52,7 @@ const CHAPTERS = [
 const RAW_QUESTIONS = [
   ['7s1-1','7s1','choice',1,'立体图形','下列几何体中，属于柱体的是（  ）',['球','圆锥','圆柱','棱锥'],'C','柱体包括圆柱和棱柱；球、圆锥、棱锥都不是柱体。'],
   ['7s1-2','7s1','fill',1,'截面','用一个平面去截一个正方体，所得截面最多是______边形。',null,'六','正方体有六个面，平面最多与六个面相交，所以截面最多是六边形。'],
-  ['7s1-3','7s1','solve',2,'三视图','一个几何体由若干个相同小正方体搭成。从正面看是下层3个、上层左边1个；从左面看是下层2个、上层左边1个。最少需要多少个小正方体？',null,'4','底层按位置摆放：左前2层、中后1个、右前1个，共4个，两个方向看到的形状都符合要求。'],
+  ['7s1-3','7s1','solve',2,'三视图','一个几何体由若干个相同小正方体搭成。从正面看是下层3个、上层左边1个；从左面看是下层2个、上层左边1个。最少需要多少个小正方体？',null,'4','最少4个。一种摆法：左列后方叠2个，中列前方放1个，右列前方放1个。此时主视图三列高度为2、1、1（下层3个、上层左边1个）；左视图后列高2、前列高1，即下层2个、上层左边1个。注意：左视图的左边表示物体的后面，所以2层要放在后方而不是前方。'],
 
   ['7s2-1','7s2','choice',1,'有理数加减','计算 -3+5 的结果是（  ）',['-8','-2','2','8'],'C','异号两数相加，取绝对值较大的符号，并用较大绝对值减较小绝对值：5-3=2。'],
   ['7s2-2','7s2','fill',1,'相反数','-2 的相反数是______。',null,'2','只有符号不同的两个数互为相反数。'],
@@ -191,9 +191,40 @@ const RAW_QUESTIONS = [
   ['9x4-3','9x4','solve',2,'稳定性比较','甲组数据方差为0.5，乙组数据方差为1.2，哪组数据更稳定？',null,'甲组','方差越小数据越稳定，0.5<1.2，所以甲组更稳定。']
 ];
 
-const DEFAULT_QUESTIONS = RAW_QUESTIONS.map(function (row) {
+// 图形题图解数据：只呈现题目信息与思路引导，绝不包含答案。
+// kind: views(三视图网格+方位) / triangle(直角三角形三边) / axes(坐标系标点) / note(思路卡)
+const DIAGRAMS = {
+  '7s1-2': { kind:'note', title:'截面的形状怎样确定', hint:'正方体共有 6 个面。平面每与一个面相交就产生一条交线，这些交线首尾相接围成的图形就是截面。', note:'想一想：一个平面最多能同时与正方体的几个面相交？' },
+  '7s1-3': { kind:'views', title:'读图关键：分清“前”和“后”', front:[[1,0,0],[1,1,1]], left:[[1,0],[1,1]], hint:'先由主视图定出左、中、右三列各自的最高层数，再由左视图定出前、后两排的最高层数，最后想怎样用最少的方块同时满足两个方向。', note:'左视图中靠近主视图的一侧（左边）表示物体的后面，右边表示前面。' },
+  '7x4-2': { kind:'triangle', title:'三角形三边关系', a:'3', b:'5', c:'x', hint:'三角形任意两边之和大于第三边，任意两边之差小于第三边。', note:'把已知两边 3 和 5 的“和”与“差”分别算出来，第三边要同时满足两个条件。' },
+  '7x4-3': { kind:'isosceles', title:'等腰三角形：哪条边能当腰', a:'4', b:'9', hint:'先判断给出的边长能否组成三角形：两条较短边之和必须大于最长边。', note:'分两种情况讨论哪条边是腰，再用三边关系检验是否合理。' },
+  '8s1-1': { kind:'triangle', title:'直角三角形的三边', a:'3', b:'4', c:'?', hint:'勾股定理：直角三角形两条直角边的平方和等于斜边的平方。', note:'斜边是直角所对的那条边，图中标“?”的位置就是要求的边。' },
+  '8s1-2': { kind:'triangle', title:'直角三角形的三边', a:'5', b:'?', c:'13', hint:'勾股定理：a² + b² = c²，其中 c 为斜边。求直角边时用 c² − a²。', note:'先确认 13 是斜边（最长边），再用平方差求另一条直角边。' },
+  '8s1-3': { kind:'triangle', title:'用平方关系判断直角', a:'6', b:'8', c:'10', hint:'勾股定理的逆定理：若较短两边的平方和等于最长边的平方，则这个三角形是直角三角形。', note:'分别算出 6²+8² 与 10² 再比较是否相等。' },
+  '8s3-1': { kind:'axes', title:'点在第几象限', points:[[-2,3,'P']], hint:'横坐标为负在左、为正在右；纵坐标为正在上、为负在下。', note:'先看横坐标定左右，再看纵坐标定上下，合起来就是象限。' },
+  '8s3-2': { kind:'axes', title:'点到坐标轴的距离', points:[[3,-4,'A']], hint:'点 (x, y) 到 x 轴的距离等于 |y|，到 y 轴的距离等于 |x|。', note:'在图上找到点 A，向 x 轴作垂线，长度就是所求距离。' },
+  '8s3-3': { kind:'axes', title:'坐标轴上的点', points:[[null,null,'A(a−1, 2a+3)']], hint:'点在 y 轴上时横坐标为 0；点在 x 轴上时纵坐标为 0。', note:'令横坐标为 0 先解出 a，再代回求纵坐标。' },
+  '9x1-3': { kind:'triangle', title:'解直角三角形', a:'?', b:'BC', c:'10', hint:'在直角三角形中，锐角的正弦 = 对边 ÷ 斜边，即 sinA = BC / AB。', note:'先确定 ∠A 的对边是哪一条，再用正弦关系列式。' },
+  '9s5-3': { kind:'note', title:'从三个方向看球', hint:'球无论从哪个方向看，看到的轮廓都是一样的圆形。', note:'分别想象从正面、左面、上面观察一个球，画出的轮廓会是什么形状？' },
+  '9s4-3': { kind:'similar', title:'相似三角形：相似比与面积比', hint:'相似三角形的面积比等于相似比的平方；相似比要看对应边的比。', note:'先由 AD:DB 求出 AD:AB，作为两个三角形的相似比，再平方得到面积比。' },
+  '8x3-3': { kind:'axes', title:'绕原点旋转 180°', points:[[1,2,'A']], hint:'绕原点旋转 180°，相当于关于原点中心对称，横、纵坐标都变为相反数。', note:'在图上标出 A 点，把它沿原点对称过去，读出新坐标。' }
+};
+
+const EXAMPLE_QUESTIONS = RAW_QUESTIONS.map(function (row) {
   return {
     id: row[0], chapterId: row[1], type: row[2], difficulty: row[3],
-    point: row[4], stem: row[5], options: row[6], answer: row[7], analysis: row[8]
+    point: row[4], stem: row[5], options: row[6], answer: row[7], analysis: row[8],
+    diagram: (typeof DIAGRAMS !== 'undefined' && DIAGRAMS[row[0]]) || null
   };
 });
+
+// 教材真题（带 src 来源标注）追加在示例题之后，不改动任何示例题。
+// 教材题由 textbook-questions.js 提供；若该文件缺失或题目已被用户改过，则自动跳过，保证稳定。
+var _extraQuestions = [];
+if (typeof TEXTBOOK_QUESTIONS !== 'undefined' && Array.isArray(TEXTBOOK_QUESTIONS)) _extraQuestions = _extraQuestions.concat(TEXTBOOK_QUESTIONS);
+if (typeof CALC_QUESTIONS !== 'undefined' && Array.isArray(CALC_QUESTIONS)) _extraQuestions = _extraQuestions.concat(CALC_QUESTIONS);
+const DEFAULT_QUESTIONS = EXAMPLE_QUESTIONS.concat(
+  _extraQuestions.filter(function (q) {
+    return !EXAMPLE_QUESTIONS.some(function (e) { return e.id === q.id; });
+  })
+);
