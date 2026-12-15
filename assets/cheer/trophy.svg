@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 110" role="img" aria-label="奖杯和花束">
+  <defs>
+    <linearGradient id="ct-cup" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe9a3"/><stop offset="1" stop-color="#f5b301"/>
+    </linearGradient>
+  </defs>
+  <g stroke-linecap="round" fill="none">
+    <path d="M20 30l6 4M140 30l-6 4M32 16l2 7M128 16l-2 7" stroke="#ffafcc" stroke-width="3"/>
+    <path d="M42 82q-9-10-2-17M118 82q9-10 2-17" stroke="#ffafcc" stroke-width="3"/>
+  </g>
+  <path d="M59 24h42v20c0 14-9 23-21 23s-21-9-21-23z" fill="url(#ct-cup)" stroke="#e8a000" stroke-width="1.5"/>
+  <path d="M59 30H47c-1 13 4 19 14 19M101 30h12c1 13-4 19-14 19" fill="none" stroke="#e8a000" stroke-width="3.5" stroke-linecap="round"/>
+  <path d="M80 67v12M66 84h28l3 7H63z" fill="#f5b301" stroke="#e8a000" stroke-width="1.4" stroke-linejoin="round"/>
+  <path d="M80 35l3.5 7.4 8.1 1.2-5.9 5.7 1.4 8L80 53.3l-7.1 4 1.4-8-5.9-5.7 8.1-1.2z" fill="#fff7dc"/>
+  <g fill="#ffafcc">
+    <circle cx="30" cy="80" r="5"/><circle cx="39" cy="86" r="5"/><circle cx="24" cy="90" r="5"/>
+  </g>
+  <g fill="#cdb4db"><circle cx="130" cy="80" r="5"/><circle cx="121" cy="87" r="5"/><circle cx="136" cy="90" r="5"/></g>
+  <path d="M14 100q66 10 132 0" fill="none" stroke="#f0e6ff" stroke-width="5" stroke-linecap="round"/>
+</svg>
