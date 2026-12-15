@@ -315,6 +315,13 @@ input.has-value, textarea.has-value { border-color: var(--primary); background: 
 .stem sup, .stem sub, .list-stem sup, .list-stem sub, .option sup, .option sub,
 .feedback sup, .feedback sub, .answer-preview sup, .answer-preview sub { font-size: .75em; }
 
+.diagram-card { margin: 6px 0 16px; padding: 12px 14px; border: 1px solid var(--line); border-left: 3px solid var(--primary); border-radius: 10px; background: var(--surface-2); }
+.dg-title { font-size: 13px; font-weight: 600; color: var(--primary); margin-bottom: 8px; }
+.dg-figure { background: #fff; border: 1px solid var(--line); border-radius: 8px; padding: 8px; margin-bottom: 10px; display: flex; justify-content: center; }
+.dg-hint { font-size: 12.5px; line-height: 1.7; color: var(--text); }
+.dg-hint b { color: var(--amber); }
+.dg-note { margin-top: 5px; color: var(--muted); font-size: 12px; }
+
 .avatar-wrap { display: flex; gap: 20px; align-items: flex-start; flex-wrap: wrap; }
 .avatar-stage {
   width: 190px; height: 210px; border-radius: 16px; position: relative; overflow: hidden;
@@ -409,4 +416,43 @@ input.has-value, textarea.has-value { border-color: var(--primary); background: 
   #printArea .paper-img { max-width: 100%; max-height: 320px; display: block; }
   #printArea .paper-ans { background: #f6f8fc; padding: 8px; margin-top: 8px; font-size: 12px; }
   #printArea .paper-blank { margin-top: 10px; color: #666; }
+}
+
+/* 做完就夸：鼓励卡（孩子端） */
+.cheer-card {
+  display: flex; align-items: center; gap: 14px; margin-top: 14px;
+  padding: 10px 16px 10px 10px; border-radius: 14px;
+  border: 1px solid #e9ddff;
+  background: linear-gradient(120deg, #faf7ff 0%, #fff9f2 100%);
+  position: relative; overflow: hidden;
+}
+.cheer-card::before {
+  content: ""; position: absolute; right: -34px; top: -46px;
+  width: 120px; height: 120px; border-radius: 50%;
+  background: rgba(255,255,255,.48); pointer-events: none;
+}
+.cheer-art { width: 116px; height: 80px; flex: none; display: grid; place-items: center; position: relative; z-index: 1; }
+.cheer-art img { width: 100%; height: 100%; object-fit: contain; display: block; animation: cheer-float 3.2s ease-in-out infinite; }
+.cheer-copy { position: relative; z-index: 1; min-width: 0; flex: 1; }
+.cheer-kicker {
+  display: inline-block; font-size: 11px; font-weight: 700; color: var(--purple);
+  background: #fff; border: 1px solid #e2d6ff; border-radius: 999px; padding: 2px 10px;
+}
+.cheer-text { font-size: 14px; font-weight: 600; line-height: 1.7; color: #4a3c6e; margin-top: 6px; }
+.cheer-sub { font-size: 11.5px; color: #8c81a5; margin-top: 3px; }
+.cheer-card.big { padding: 16px 20px 16px 12px; gap: 18px; }
+.cheer-card.big .cheer-art { width: 154px; height: 108px; }
+.cheer-card.big .cheer-text { font-size: 17px; }
+.cheer-card.big .cheer-sub { font-size: 12.5px; }
+.cheer-card.ok { border-color: #d7efe2; background: linear-gradient(120deg, #f3fcf7 0%, #fffaf0 100%); }
+.cheer-card.ok .cheer-kicker { color: var(--green); border-color: #c8e9d8; }
+.cheer-card.no { border-color: #f8dde7; background: linear-gradient(120deg, #fff7fa 0%, #fffaf2 100%); }
+.cheer-card.no .cheer-kicker { color: var(--red); border-color: #f4cdd8; }
+@keyframes cheer-float { 0%, 100% { transform: translateY(0); } 50% { transform: translateY(-4px); } }
+@media (prefers-reduced-motion: reduce) { .cheer-art img { animation: none; } }
+@media (max-width: 620px) {
+  .cheer-card { gap: 8px; padding: 8px 12px 8px 6px; }
+  .cheer-art { width: 88px; height: 64px; }
+  .cheer-card.big .cheer-art { width: 104px; height: 76px; }
+  .cheer-card.big .cheer-text { font-size: 15px; }
 }
