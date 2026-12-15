@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 110" role="img" aria-label="闪闪发光的皇冠">
+  <defs>
+    <linearGradient id="cc-crown" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#e9d5ff"/><stop offset="1" stop-color="#b39ddb"/>
+    </linearGradient>
+  </defs>
+  <g fill="none" stroke-linecap="round">
+    <path d="M24 34l5 5M136 34l-5 5M46 18l2 7M114 18l-2 7M80 10v7" stroke="#ffd166" stroke-width="3"/>
+  </g>
+  <path d="M32 76l-6-42 22 14 32-28 32 28 22-14-6 42z" fill="url(#cc-crown)" stroke="#9b7fc7" stroke-width="1.6" stroke-linejoin="round"/>
+  <path d="M32 76h96v9H32z" fill="#a88bd4" stroke="#9b7fc7" stroke-width="1.4"/>
+  <circle cx="80" cy="58" r="7" fill="#ffd166" stroke="#f2b600" stroke-width="1.2"/>
+  <circle cx="52" cy="61" r="4.5" fill="#ffafcc"/><circle cx="108" cy="61" r="4.5" fill="#bde0fe"/>
+  <path d="M78 52l2-3 2 3-2 3z" fill="#fff9e0"/>
+  <g fill="#ffd166"><circle cx="24" cy="70" r="2.4"/><circle cx="136" cy="70" r="2.4"/></g>
+  <path d="M20 98q60 9 120 0" fill="none" stroke="#f0e6ff" stroke-width="5" stroke-linecap="round"/>
+</svg>
