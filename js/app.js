@@ -448,7 +448,7 @@ var STORE_USERDATA = 'mathbank_userdata_v1';
 
 var PAGE_TITLE = {
   home: '学习面板', practice: '刷题中心', photo: '拍照录错题', wrong: '错题本',
-  knowledge: '知识点图谱', target: '常错题定向测试', key: '期中期末重点复习', archive: '复习档案',
+  knowledge: '知识点图谱', target: '常错题定向测试', calc: '计算专项', key: '期中期末重点复习', archive: '复习档案',
   duel: '同桌竞技', rewards: '我的小铺', parent: '家长看板', teacher: '老师看板',
   stats: '学习数据', bank: '题库管理', guide: '规划说明'
 };
@@ -522,6 +522,21 @@ if (!accounts || !Array.isArray(accounts.list)) {
 
 var questions = load(STORE_Q, null);
 if (!questions || !questions.length) questions = JSON.parse(JSON.stringify(DEFAULT_QUESTIONS));
+// 教材真题增量合并：把 DEFAULT_QUESTIONS 中带 src 的教材题补进已有题库，不覆盖用户已有题目。
+// 只在教材题 id 完全缺失时追加，保证升级后老用户也能看到新录入的教材真题。
+if (typeof DEFAULT_QUESTIONS !== 'undefined') {
+  var _knownIds = {};
+  questions.forEach(function (q) { _knownIds[q.id] = true; });
+  var _addedTextbook = 0;
+  DEFAULT_QUESTIONS.forEach(function (q) {
+    if (q.src && !_knownIds[q.id]) {
+      questions.push(JSON.parse(JSON.stringify(q)));
+      _knownIds[q.id] = true;
+      _addedTextbook++;
+    }
+  });
+  if (_addedTextbook) saveRaw(STORE_Q, questions);
+}
 if (migratedUid) questions.forEach(function (q) { if (q.type === 'image' && !q.ownerId) q.ownerId = migratedUid; });
 
 var activeUser = accounts.list.find(function (u) { return u.id === accounts.activeId; }) || null;
@@ -562,6 +577,130 @@ var CHEERS = [
   '别急，聪明的人也会慢慢积累。',
   '再坚持一下，你喜欢的样子正在长出来。'
 ];
+
+/* ---------- 做完就夸：鼓励话语 + 插画 ---------- */
+var CHEER_ART = {
+  star: 'assets/cheer/star.svg',
+  rainbow: 'assets/cheer/rainbow.svg',
+  hug: 'assets/cheer/hug.svg',
+  trophy: 'assets/cheer/trophy.svg',
+  crown: 'assets/cheer/crown.svg',
+  mountain: 'assets/cheer/mountain.svg',
+  sunflower: 'assets/cheer/sunflower.svg'
+};
+var CHEER_RIGHT = [
+  '这一题你是真的想明白了，思路清清楚楚。',
+  '对了！基础又稳了一块，这种积累最管用。',
+  '答对的感觉很好吧？这是你一步步算出来的。',
+  '你不是靠猜，是靠自己的推理拿下的。',
+  '很好，这题被你拿下了，信心又多一点点。',
+  '这一步走得很稳，给自己记一颗小星星。',
+  '你看，你完全有能力把它做对。',
+  '认真审题再加上会的方法，就是这个结果。',
+  '又亮了一格，你的数学地图在慢慢点亮。',
+  '稳稳答对，今天的你比昨天更扎实。',
+  '这个答案漂亮，你的过程也很漂亮。',
+  '做得好！保持这个节奏就对了。'
+];
+var CHEER_WRONG = [
+  '没关系，这题只是帮你找到了一个要升级的小关卡。',
+  '错在这里不丢人，弄明白之后它就是你的了。',
+  '先看看解析，你一定能看懂——看懂就是进步。',
+  '这个小坑好多人都踩过，我们一起把它填平。',
+  '答错不是退步，是告诉你下一步该练什么。',
+  '今天的错题，就是明天的送分题。',
+  '别急，你已经很认真了，认真的人会越来越顺。',
+  '把这一题收进错题本，下次它就没那么难了。',
+  '一次不算什么，我们看看它到底想考你什么。',
+  '慢慢来，你正在把不会变成会，这最厉害。'
+];
+var CHEER_STREAK = {
+  2: '连着两题都对了，状态正在升温哦。',
+  3: '三连对！这个知识点已经被你拿稳啦。',
+  5: '五连对！你现在势不可挡，真为你开心。'
+};
+var CHEER_FINISH = {
+  perfect: '{name}，这一轮你全部拿下了！认真和实力都在，今天可以挺起胸脯啦。',
+  great: '{name}，这一轮做得又稳又好，只差一点点就满分，保持这个节奏！',
+  good: '{name}，大部分题都被你拿下了，剩下的几题就是下一次的突破口。',
+  tough: '{name}，这一轮有点挑战，但你每一题都认真做完了，这本身就很了不起。',
+  zero: '{name}，今天先把题目看懂就是胜利，你已经迈出了第一步。'
+};
+function hashPick(list, seed) {
+  if (!list || !list.length) return '';
+  var s = String(seed === undefined || seed === null ? '' : seed);
+  var h = 0;
+  for (var i = 0; i < s.length; i++) h = ((h << 5) - h + s.charCodeAt(i)) | 0;
+  return list[Math.abs(h) % list.length];
+}
+function nameText(t) {
+  var n = (activeUser && activeUser.name) ? activeUser.name : '宝贝';
+  return String(t === undefined || t === null ? '' : t).replace(/\{name\}/g, n);
+}
+function cheerCard(o) {
+  o = o || {};
+  var art = CHEER_ART[o.art] || CHEER_ART.star;
+  var cls = 'cheer-card' + (o.big ? ' big' : '') + (o.tone ? ' ' + o.tone : '');
+  var sub = o.sub ? nameText(o.sub) : '';
+  return '<div class="' + cls + '">' +
+    '<div class="cheer-art"><img src="' + art + '" alt="" aria-hidden="true"></div>' +
+    '<div class="cheer-copy"><span class="cheer-kicker">' + esc(o.kicker || '给自己点个赞') + '</span>' +
+    '<div class="cheer-text">' + esc(nameText(o.text || CHEERS[0])) + '</div>' +
+    (sub ? '<div class="cheer-sub">' + esc(sub) + '</div>' : '') + '</div></div>';
+}
+function tailStreak() {
+  var rs = (session && session.results) || [];
+  var n = 0;
+  for (var i = rs.length - 1; i >= 0 && rs[i].correct; i--) n++;
+  return n;
+}
+function cheerForQuestion(q, ok) {
+  var r = recOf(q.id);
+  var run = tailStreak();
+  var pt = pointStats[pointOf(q)] || { streak: 0 };
+  if (ok) {
+    if (session.mode === 'target' && (pt.streak || 0) >= 3) {
+      return cheerCard({ art: 'mountain', tone: 'ok', kicker: '三连对 · 已掌握',
+        text: '这个知识点连对 3 次，正式放进你的「复习档案」啦！', sub: '以前做错的地方，现在是你的强项。' });
+    }
+    if (run >= 5) return cheerCard({ art: 'crown', tone: 'ok', kicker: '状态爆棚', text: CHEER_STREAK[5], sub: '连对 ' + run + ' 题，继续保持！' });
+    if (run === 4) return cheerCard({ art: 'rainbow', tone: 'ok', kicker: '四连对', text: '连对 4 题啦，你的节奏越来越稳。', sub: '再来一题就五连对了！' });
+    if (run === 3) return cheerCard({ art: 'rainbow', tone: 'ok', kicker: '三连对', text: CHEER_STREAK[3], sub: '连续答对 ' + run + ' 题。' });
+    if (run === 2) return cheerCard({ art: 'rainbow', tone: 'ok', kicker: '渐入佳境', text: CHEER_STREAK[2], sub: '连续答对 ' + run + ' 题。' });
+    if ((r.wrong || 0) > 0) return cheerCard({ art: 'star', tone: 'ok', kicker: '错题逆袭',
+      text: '上次这里卡住你，这次你自己走通了——这才是真进步。', sub: '这道曾经做错的题，今天被你拿下了。' });
+    if (session.mode === 'calc') return cheerCard({ art: 'star', tone: 'ok', kicker: '计算小能手',
+      text: '计算又准又稳，基础这块你越来越有底气啦。', sub: '积分已入账 · 继续保持手感。' });
+    return cheerCard({ art: 'star', tone: 'ok', kicker: '答对啦',
+      text: hashPick(CHEER_RIGHT, q.id + ':' + session.results.length), sub: '积分已入账 · 这一步算数。' });
+  }
+  var wrongRun = 0;
+  var rs = session.results || [];
+  for (var i = rs.length - 1; i >= 0 && !rs[i].correct; i--) wrongRun++;
+  if (wrongRun >= 2) return cheerCard({ art: 'hug', tone: 'no', kicker: '放慢一点也没关系',
+    text: '连着两题有点难，先深呼吸。我们放慢速度，一题一题来。', sub: '难题不是用来否定你的，是用来升级的。' });
+  if ((r.wrong || 0) >= 2) return cheerCard({ art: 'hug', tone: 'no', kicker: '又见面了，老朋友',
+    text: '这道错题又来了，说明它值得我们再看一眼。看懂它，你就又强了一点。', sub: '它已经收在错题本里，跑不掉啦。' });
+  return cheerCard({ art: 'hug', tone: 'no', kicker: '找到升级点',
+    text: hashPick(CHEER_WRONG, q.id + ':' + session.results.length), sub: '已收进错题本，下次我们把它拿下。' });
+}
+function cheerForFinish(s) {
+  var right = s.results.filter(function (x) { return x.correct; }).length;
+  var total = s.results.length;
+  var acc = total ? Math.round(right / total * 100) : 0;
+  var kind = !total ? 'zero' : (acc === 100 ? 'perfect' : (acc >= 80 ? 'great' : (acc >= 60 ? 'good' : 'tough')));
+  var art = kind === 'perfect' ? 'crown' : (kind === 'great' ? 'trophy' : (kind === 'good' ? 'star' : 'hug'));
+  var text = CHEER_FINISH[kind];
+  var subs = [];
+  if (s.newMastered && s.newMastered.length) subs.push('有 ' + s.newMastered.length + ' 道题被你彻底攻克，已放进复习档案');
+  var todayCount = studyLog.filter(function (x) { return new Date(x.time).toDateString() === new Date().toDateString(); }).length;
+  var goalReached = rewards.dailyAwarded === new Date().toDateString();
+  if (goalReached) subs.push('今天的刷题目标也完成了，说到做到，超棒');
+  if (!subs.length) subs.push(total ? '认真做完这一轮，就是今天的胜利' : '点一下「开始刷题」，我们马上开始');
+  return cheerCard({ art: art, big: true, tone: (acc >= 60 ? 'ok' : 'no'),
+    kicker: kind === 'perfect' ? '满分时刻' : (kind === 'great' ? '表现很稳' : (kind === 'good' ? '继续向前' : (kind === 'zero' ? '准备好了吗' : '给你鼓掌'))),
+    text: text, sub: subs.join(' · ') });
+}
 
 function load(key, fallback) {
   try {
@@ -975,6 +1114,7 @@ function render() {
     case 'wrong': html = pageWrong(); break;
     case 'knowledge': html = pageKnowledge(); break;
     case 'target': html = pageTarget(); break;
+    case 'calc': html = pageCalc(); break;
     case 'key': html = pageKey(); break;
     case 'archive': html = pageArchive(); break;
     case 'stats': html = pageStats(); break;
@@ -1022,10 +1162,13 @@ function pageHome() {
       metric('已归档掌握', masteredList().length + ' 题', '连续答对后归入复习档案', 'amber') +
     '</div>' +
     '<div class="hr"></div><div class="small muted">今日目标进度</div><div class="progress-line" style="margin-top:8px"><i style="width:' + goal + '%"></i></div>' +
+    cheerCard({ art: goal >= 100 ? 'sunflower' : 'star', kicker: goal >= 100 ? '今日目标达成' : '今天的小鼓励',
+      text: goal >= 100 ? '{name}，今天的目标已经完成啦，这份说到做到特别棒。' : hashPick(CHEERS, new Date().toDateString()),
+      sub: '每做对一题，信心就多亮一格。' }) +
     '</div>' +
     '<div class="grid grid-2">' +
       '<div class="card"><div class="card-head"><div class="card-title">快速入口</div></div>' +
-      '<div class="row"><button class="btn btn-primary" data-act="goto-practice">按章节刷题</button><button class="btn" data-act="goto-target">全部常错题测试</button><button class="btn" data-act="goto-knowledge">知识点图谱</button><button class="btn" data-act="goto-key">期中期末重点</button><button class="btn" data-act="goto-stats">查看学习数据</button></div>' +
+      '<div class="row"><button class="btn btn-primary" data-act="goto-practice">按章节刷题</button><button class="btn" data-act="goto-calc">计算专项</button><button class="btn" data-act="goto-target">全部常错题测试</button><button class="btn" data-act="goto-knowledge">知识点图谱</button><button class="btn" data-act="goto-key">期中期末重点</button><button class="btn" data-act="goto-stats">查看学习数据</button></div>' +
       '<div class="notice" style="margin-top:16px">学习闭环：刷题 → 错题自动收集 → 定向测试 → 连续答对归档 → 薄弱点回炉。错题达到 2 次会自动进入期中期末重点复习题库。</div>' +
       '</div>' +
       '<div class="card"><div class="card-head"><div class="card-title">最需要加强的知识点</div><span class="card-sub">按错误次数排序</span></div>' + pointBars(wrongList(), 5) + '</div>' +
@@ -1222,7 +1365,7 @@ function pointBarsCtx(ctx, list, limit) {
 function recentRecords(ctx, limit) {
   return ctx.studyLog.slice(-(limit || 15)).reverse().map(function (x) {
     var q = questions.find(function (y) { return y.id === x.qid; });
-    return '<div class="stat-line"><span>' + dateStr(x.time) + ' · ' + esc(q ? pointOf(q) : x.qid) + '（' + (x.mode === 'target' ? '定向' : (x.mode === 'duel' ? '竞技' : '普通')) + '）</span>' +
+    return '<div class="stat-line"><span>' + dateStr(x.time) + ' · ' + esc(q ? pointOf(q) : x.qid) + '（' + (x.mode === 'target' ? '定向' : (x.mode === 'duel' ? '竞技' : (x.mode === 'calc' ? '计算' : '普通'))) + '）</span>' +
       '<span style="color:' + (x.correct ? 'var(--green)' : 'var(--red)') + '">' + (x.correct ? '答对' : '答错') + '</span></div>';
   }).join('') || '<div class="small muted">暂无作答记录。</div>';
 }
@@ -1367,6 +1510,128 @@ function fmtOpt(q, i) {
   return mfRender(esc(v));
 }
 function qPhoto(q) { return q.fig || (q.type === 'image' ? q.image : '') || ''; }
+
+/* ---------- 图形题图解渲染（只给思路，不给答案） ---------- */
+function dgGrid(rows, cols, cell) {
+  var out = '';
+  for (var r = 0; r < rows.length; r++) {
+    for (var c = 0; c < cols; c++) {
+      var on = !!rows[r][c];
+      out += '<rect x="' + (c * cell + 1) + '" y="' + (r * cell + 1) + '" width="' + (cell - 2) + '" height="' + (cell - 2) + '" rx="3" fill="' + (on ? '#3b6ef6' : '#ffffff') + '" stroke="' + (on ? '#3b6ef6' : '#cbd5e1') + '" stroke-width="1"/>';
+    }
+  }
+  return out;
+}
+function dgViews(d) {
+  var cell = 26;
+  var fw = (d.front && d.front[0] ? d.front[0].length : 3) * cell;
+  var lw = (d.left && d.left[0] ? d.left[0].length : 2) * cell;
+  var fh = (d.front ? d.front.length : 2) * cell;
+  var lh = (d.left ? d.left.length : 2) * cell;
+  var pad = 8, gap = 22, top = 20, labelH = 24;
+  var totalW = fw + gap + lw + pad * 2;
+  var totalH = Math.max(fh, lh) + top + labelH + pad * 2 + 18;
+  var s = '<svg viewBox="0 0 ' + totalW + ' ' + totalH + '" width="100%" style="max-width:' + totalW + 'px;height:auto" role="img" aria-label="三视图图解">';
+  s += '<text x="' + pad + '" y="13" font-size="11" fill="#6b7280">主视图（从正面看）</text>';
+  s += '<g transform="translate(' + pad + ',' + top + ')">' + dgGrid(d.front || [], d.front && d.front[0] ? d.front[0].length : 3, cell) + '</g>';
+  s += '<text x="' + (pad + fw / 2) + '" y="' + (top + fh + 15) + '" font-size="11" fill="#6b7280" text-anchor="middle">左　　　　右</text>';
+  var lx = pad + fw + gap;
+  s += '<text x="' + lx + '" y="13" font-size="11" fill="#6b7280">左视图（从左面看）</text>';
+  s += '<g transform="translate(' + lx + ',' + top + ')">' + dgGrid(d.left || [], d.left && d.left[0] ? d.left[0].length : 2, cell) + '</g>';
+  s += '<text x="' + (lx + lw / 2) + '" y="' + (top + lh + 15) + '" font-size="11" fill="#d9485f" text-anchor="middle" font-weight="600">后　　　前</text>';
+  s += '</svg>';
+  return s;
+}
+function dgTriangle(d) {
+  var W = 250, H = 150, x0 = 46, y0 = 116, x1 = 214, y1 = 116, y2 = 30;
+  var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="max-width:' + W + 'px;height:auto" role="img" aria-label="三角形图解">';
+  s += '<line x1="' + x0 + '" y1="' + y0 + '" x2="' + x1 + '" y2="' + y1 + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="' + x0 + '" y1="' + y0 + '" x2="' + x0 + '" y2="' + y2 + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="' + x0 + '" y1="' + y2 + '" x2="' + x1 + '" y2="' + y1 + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<rect x="' + x0 + '" y="' + (y0 - 13) + '" width="13" height="13" fill="none" stroke="#6b7280" stroke-width="1"/>';
+  s += '<text x="' + ((x0 + x1) / 2) + '" y="' + (y0 + 18) + '" font-size="14" fill="#1f2937" text-anchor="middle" font-weight="600">' + esc(String(d.a == null ? 'a' : d.a)) + '</text>';
+  s += '<text x="' + (x0 - 12) + '" y="' + ((y0 + y2) / 2) + '" font-size="14" fill="#1f2937" text-anchor="end" font-weight="600">' + esc(String(d.b == null ? 'b' : d.b)) + '</text>';
+  s += '<text x="' + ((x0 + x1) / 2 + 16) + '" y="' + ((y2 + y1) / 2) + '" font-size="14" fill="#d9485f" text-anchor="start" font-weight="600">' + esc(String(d.c == null ? 'c' : d.c)) + '</text>';
+  s += '<text x="' + (x1 + 4) + '" y="' + (y0 + 4) + '" font-size="11" fill="#6b7280">底边 a · 竖边 b · 斜边 c</text>';
+  s += '</svg>';
+  return s;
+}
+function dgAxes(d) {
+  var W = 240, H = 220, cx = 120, cy = 110, step = 18;
+  var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="max-width:' + W + 'px;height:auto" role="img" aria-label="坐标系图解">';
+  for (var g = -5; g <= 5; g++) {
+    if (g === 0) continue;
+    s += '<line x1="' + (cx + g * step) + '" y1="' + (cy - 90) + '" x2="' + (cx + g * step) + '" y2="' + (cy + 90) + '" stroke="#eef2f7" stroke-width="1"/>';
+    s += '<line x1="' + (cx - 90) + '" y1="' + (cy + g * step) + '" x2="' + (cx + 90) + '" y2="' + (cy + g * step) + '" stroke="#eef2f7" stroke-width="1"/>';
+  }
+  s += '<line x1="' + (cx - 96) + '" y1="' + cy + '" x2="' + (cx + 100) + '" y2="' + cy + '" stroke="#1f2937" stroke-width="1.5" marker-end="url(#arrow)"/>';
+  s += '<line x1="' + cx + '" y1="' + (cy + 96) + '" x2="' + cx + '" y2="' + (cy - 100) + '" stroke="#1f2937" stroke-width="1.5" marker-end="url(#arrow)"/>';
+  s += '<text x="' + (cx + 104) + '" y="' + (cy + 4) + '" font-size="12" fill="#1f2937">x</text>';
+  s += '<text x="' + (cx + 5) + '" y="' + (cy - 98) + '" font-size="12" fill="#1f2937">y</text>';
+  s += '<text x="' + (cx - 92) + '" y="' + (cy - 82) + '" font-size="10" fill="#9aa3b2">第二象限</text>';
+  s += '<text x="' + (cx + 44) + '" y="' + (cy - 82) + '" font-size="10" fill="#9aa3b2">第一象限</text>';
+  (d.points || []).forEach(function (pt) {
+    if (pt[0] == null || pt[1] == null) {
+      s += '<text x="' + (cx + 30) + '" y="' + (cy + 44) + '" font-size="13" fill="#3b6ef6" font-weight="600">' + esc(String(pt[2] || '')) + '</text>';
+      return;
+    }
+    var px = cx + pt[0] * step, py = cy - pt[1] * step;
+    s += '<circle cx="' + px + '" cy="' + py + '" r="5" fill="#3b6ef6"/>';
+    s += '<text x="' + (px + 8) + '" y="' + (py - 8) + '" font-size="13" fill="#d9485f" font-weight="600">' + esc(String(pt[2] || ('(' + pt[0] + ',' + pt[1] + ')'))) + '</text>';
+  });
+  s += '<defs><marker id="arrow" markerWidth="8" markerHeight="8" refX="6" refY="3" orient="auto"><path d="M0,0 L0,6 L7,3 z" fill="#1f2937"/></marker></defs>';
+  s += '</svg>';
+  return s;
+}
+function dgIsosceles(d) {
+  var W = 260, H = 178, ax = 130, ay = 22, bx = 45, by = 145, cx = 215, cy = 145;
+  var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="max-width:' + W + 'px;height:auto" role="img" aria-label="等腰三角形图解">';
+  s += '<line x1="' + ax + '" y1="' + ay + '" x2="' + bx + '" y2="' + by + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="' + ax + '" y1="' + ay + '" x2="' + cx + '" y2="' + cy + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="' + bx + '" y1="' + by + '" x2="' + cx + '" y2="' + cy + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="83" y1="78" x2="93" y2="87" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="177" y1="78" x2="167" y2="87" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<text x="' + ax + '" y="14" font-size="11" fill="#6b7280" text-anchor="middle">刻痕表示两腰相等</text>';
+  var sides = esc(String(d.a == null ? '?' : d.a)) + ' 或 ' + esc(String(d.b == null ? '?' : d.b)) + '?';
+  s += '<text x="80" y="70" font-size="14" fill="#d9485f" text-anchor="end" font-weight="600">腰 ' + sides + '</text>';
+  s += '<text x="180" y="70" font-size="14" fill="#d9485f" text-anchor="start" font-weight="600">腰 ' + sides + '</text>';
+  s += '<text x="' + ax + '" y="165" font-size="14" fill="#d9485f" text-anchor="middle" font-weight="600">底 ' + sides + '</text>';
+  s += '</svg>';
+  return s;
+}
+function dgSimilar(d) {
+  var W = 270, H = 182, ax = 135, ay = 18, bx = 45, by = 150, cx = 225, cy = 150, dx = 105, dy = 62, ex = 165, ey = 62;
+  var s = '<svg viewBox="0 0 ' + W + ' ' + H + '" width="100%" style="max-width:' + W + 'px;height:auto" role="img" aria-label="相似三角形图解 DE平行BC">';
+  s += '<line x1="' + ax + '" y1="' + ay + '" x2="' + bx + '" y2="' + by + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="' + ax + '" y1="' + ay + '" x2="' + cx + '" y2="' + cy + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="' + bx + '" y1="' + by + '" x2="' + cx + '" y2="' + cy + '" stroke="#3b6ef6" stroke-width="2"/>';
+  s += '<line x1="' + dx + '" y1="' + dy + '" x2="' + ex + '" y2="' + ey + '" stroke="#d9485f" stroke-width="2"/>';
+  s += '<circle cx="' + ax + '" cy="' + ay + '" r="2.5" fill="#1f2937"/><circle cx="' + bx + '" cy="' + by + '" r="2.5" fill="#1f2937"/><circle cx="' + cx + '" cy="' + cy + '" r="2.5" fill="#1f2937"/>';
+  s += '<circle cx="' + dx + '" cy="' + dy + '" r="2.5" fill="#d9485f"/><circle cx="' + ex + '" cy="' + ey + '" r="2.5" fill="#d9485f"/>';
+  s += '<text x="' + ax + '" y="13" font-size="12" fill="#1f2937" text-anchor="middle">A</text>';
+  s += '<text x="' + (bx - 7) + '" y="' + (by + 15) + '" font-size="12" fill="#1f2937">B</text>';
+  s += '<text x="' + (cx + 3) + '" y="' + (cy + 15) + '" font-size="12" fill="#1f2937">C</text>';
+  s += '<text x="' + (dx - 9) + '" y="' + (dy - 4) + '" font-size="12" fill="#d9485f" text-anchor="end">D</text>';
+  s += '<text x="' + (ex + 9) + '" y="' + (ey - 4) + '" font-size="12" fill="#d9485f">E</text>';
+  s += '<text x="38" y="105" font-size="11" fill="#d9485f">' + esc(String(d.ratio || 'AD:DB=1:2')) + '</text>';
+  s += '<text x="182" y="92" font-size="11" fill="#d9485f">' + esc(String(d.parallel || 'DE∥BC')) + '</text>';
+  s += '</svg>';
+  return s;
+}
+function renderDiagram(q) {
+  var d = q && q.diagram;
+  if (!d) return '';
+  var art = '';
+  if (d.kind === 'views') art = dgViews(d);
+  else if (d.kind === 'triangle') art = dgTriangle(d);
+  else if (d.kind === 'axes') art = dgAxes(d);
+  else if (d.kind === 'isosceles') art = dgIsosceles(d);
+  else if (d.kind === 'similar') art = dgSimilar(d);
+  var hint = '<div class="dg-hint"><b>思路引导</b><div>' + mfRender(esc(d.hint || '')) + '</div>' + (d.note ? '<div class="dg-note">' + mfRender(esc(d.note)) + '</div>' : '') + '</div>';
+  var figure = art ? '<div class="dg-figure">' + art + '</div>' : '';
+  return '<div class="diagram-card"><div class="dg-title">' + esc(d.title || '图解') + '</div>' + figure + hint + '</div>';
+}
+
 
 /* ---------- 技能题库 HTML（window.QUESTIONS）导入 ---------- */
 function parseBankHtmlQuestions(text) {
@@ -1857,6 +2122,81 @@ function pageKnowledge() {
     '</div>';
 }
 
+/* ---------- 计算专项定向出题（针对计算基础薄弱） ---------- */
+var calcView = { category: 'all', difficulty: 'all', count: 10, weakFirst: true };
+function calcPool(category, difficulty) {
+  if (typeof CALC_QUESTIONS === 'undefined') return [];
+  return CALC_QUESTIONS.filter(function (q) {
+    var catOk = !category || category === 'all' || q.category === category;
+    var difOk = !difficulty || difficulty === 'all' || String(q.difficulty) === difficulty;
+    return catOk && difOk;
+  });
+}
+// 按错题记录给题目排薄弱优先序：错得越多、越没掌握，排越前
+function calcWeakRank(q) {
+  var r = recOf(q.id);
+  return (r.wrong || 0) * 3 + (r.attempts ? (r.attempts - (r.right || 0)) : 0) + (r.mastered ? -2 : 0);
+}
+function buildCalcQueue() {
+  var pool = calcPool(calcView.category, calcView.difficulty);
+  if (!pool.length) { toast('当前条件下没有计算题'); return null; }
+  var arr = pool.slice();
+  if (calcView.weakFirst) {
+    arr.sort(function (a, b) { return calcWeakRank(b) - calcWeakRank(a); });
+  } else {
+    arr = shuffle(arr);
+  }
+  return arr.slice(0, Math.min(calcView.count, arr.length));
+}
+function startCalcCategory(cat) {
+  calcView.category = cat;
+  calcView.difficulty = 'all';
+  render();
+  var q = buildCalcQueue();
+  if (q) startSession('calc', q);
+}
+function calcCategoryStats() {
+  var map = {};
+  if (typeof CALC_CATEGORIES !== 'undefined') {
+    CALC_CATEGORIES.forEach(function (c) {
+      var qs = calcPool(c.id, 'all');
+      var wrong = 0, done = 0;
+      qs.forEach(function (q) { var r = recOf(q.id); wrong += (r.wrong || 0); done += (r.attempts || 0); });
+      map[c.id] = { total: qs.length, wrong: wrong, done: done };
+    });
+  }
+  return map;
+}
+function pageCalc() {
+  if (typeof CALC_QUESTIONS === 'undefined' || !CALC_QUESTIONS.length) {
+    return '<div class="card empty"><div class="empty-title">计算专项题库未加载</div>请确认 js/calc-questions.js 存在。</div>';
+  }
+  var stats = calcCategoryStats();
+  var catCards = (typeof CALC_CATEGORIES !== 'undefined' ? CALC_CATEGORIES : []).map(function (c) {
+    var st = stats[c.id] || { total: 0, wrong: 0 };
+    var cls = st.wrong >= 3 ? 'red' : (st.wrong > 0 ? 'amber' : 'blue');
+    return '<div class="card" style="margin:0"><div class="card-title">' + esc(c.name) + '</div>' +
+      '<div class="card-sub">' + esc(c.desc) + '</div>' +
+      '<div class="stat-line" style="margin-top:8px"><span>共 ' + st.total + ' 题</span><span style="color:var(--' + cls + ')">累计错 ' + st.wrong + ' 次</span></div>' +
+      '<div class="row" style="margin-top:10px"><button class="btn btn-sm btn-primary" data-act="start-calc-cat" data-cat="' + c.id + '">专练此类</button></div></div>';
+  }).join('');
+  var selectedCount = calcPool(calcView.category, calcView.difficulty).length;
+  var catOpts = [['all', '全部类型']].concat((typeof CALC_CATEGORIES !== 'undefined' ? CALC_CATEGORIES : []).map(function (c) { return [c.id, c.name]; }));
+  return '' +
+    '<div class="card"><div class="card-head"><div><div class="card-title">计算专项 · 定向出题</div><div class="card-sub">老师反馈计算基础不扎实？按类型集中练，答案由数学运算唯一确定并逐题验算</div></div></div>' +
+    '<div class="notice">用法：先从下面挑一个薄弱类型专练，或用“弱项优先”让错题多的类型自动排前面。答错会进错题本，可继续用“常错题定向测试”反复攻克。</div>' +
+    '</div>' +
+    '<div class="grid grid-3" style="margin-top:14px">' + catCards + '</div>' +
+    '<div class="card" style="margin-top:14px"><div class="card-head"><div class="card-title">自由组卷</div><span class="card-sub">当前条件下 ' + selectedCount + ' 题可选</span></div>' +
+    '<div class="row">' +
+      '<label class="field">类型<select id="calcCat">' + selectOpts(catOpts, calcView.category) + '</select></label>' +
+      '<label class="field">难度<select id="calcDiff">' + selectOpts([['all', '全部难度'], ['1', '基础'], ['2', '提升'], ['3', '挑战']], calcView.difficulty) + '</select></label>' +
+      '<label class="field">题量<select id="calcCount">' + selectOpts([['10', '10 题'], ['20', '20 题'], ['30', '30 题']], String(calcView.count)) + '</select></label>' +
+    '</div>' +
+    '<div class="row" style="margin-top:12px"><label class="field" style="flex-direction:row;align-items:center;gap:8px"><input type="checkbox" id="calcWeakFirst"' + (calcView.weakFirst ? ' checked' : '') + '> 弱项优先（错题多的先练）</label>' +
+      '<button class="btn btn-primary" data-act="start-calc"' + (selectedCount ? '' : ' disabled') + '>开始计算专项</button></div>' +
+    '</div>';
+}
 function pageTarget() {
   var list = wrongList();
   return '' +
@@ -1905,7 +2245,7 @@ function pageStats() {
   }).join('');
   var recent = studyLog.slice(-12).reverse().map(function (x) {
     var q = questions.find(function (y) { return y.id === x.qid; });
-    return '<div class="stat-line"><span>' + dateStr(x.time) + ' · ' + esc(q ? pointOf(q) : x.qid) + '（' + (x.mode === 'target' ? '定向' : '普通') + '）</span><span style="color:' + (x.correct ? 'var(--green)' : 'var(--red)') + '">' + (x.correct ? '答对' : '答错') + '</span></div>';
+    return '<div class="stat-line"><span>' + dateStr(x.time) + ' · ' + esc(q ? pointOf(q) : x.qid) + '（' + (x.mode === 'target' ? '定向' : (x.mode === 'calc' ? '计算' : '普通')) + '）</span><span style="color:' + (x.correct ? 'var(--green)' : 'var(--red)') + '">' + (x.correct ? '答对' : '答错') + '</span></div>';
   }).join('') || '<div class="small muted">暂无作答记录。</div>';
   return '' +
     '<div class="grid grid-4">' +
@@ -1958,7 +2298,7 @@ function pageGuide() {
     '<div class="card"><div class="card-title">已实现的功能</div><p class="small muted">这是一个本地 PWA：电脑双击可用；手机 / iPad 通过同一 Wi-Fi 打开后可“添加到主屏幕”，像 APP 一样使用。数据保存在当前浏览器本地，不上传网络。</p>' +
       '<div class="grid grid-2" style="margin-top:14px">' +
         '<div>' +
-          '<div class="guide-block"><h4>1. 刷题与答题交互</h4><ul><li>年级多选，章节 / 题型 / 难度 / 题量筛选</li><li>选择点选即高亮，提交前可改选或清除，再确认提交</li><li>填空实时显示已填内容；图片 / 解答题先看答案再自评</li><li>提交后统一显示你的作答、正确答案与解析；答错自动收集</li></ul></div>' +
+          '<div class="guide-block"><h4>1. 刷题与答题交互</h4><ul><li>年级多选，章节 / 题型 / 难度 / 题量筛选</li><li>图形题附图解与“思路引导”，帮你看懂图，但不给答案</li><li>选择首次点选即锁定，不能改选，以第一次的选择计分</li><li>填空填完确认提交；图片 / 解答题提交后才显示答案并锁定，不能看完答案再改</li><li>答案统一在提交后提供；答错自动收集进错题本</li></ul></div>' +
           '<div class="guide-block"><h4>2. 照片错题录入</h4><ul><li>电脑打开摄像头实时预览拍照，手机 / iPad 用系统相机</li><li>也支持拖拽、从相册或文件选择；离开页面自动关闭摄像头</li><li>自动压缩后按章节和知识点归档，进入错题本和定向测试</li></ul></div>' +
           '<div class="guide-block"><h4>3. 定向测试与归档</h4><ul><li>一键测试全部常错题，可按知识点筛选</li><li>同类知识点连对 3 次自动归入复习档案</li><li>答错清零连续计数，题目连对 3 次也归档</li></ul></div>' +
         '</div>' +
@@ -1966,10 +2306,11 @@ function pageGuide() {
           '<div class="guide-block"><h4>4. 孩子切换与改名</h4><ul><li>顶栏点姓名展开列表，可切换、新增孩子或点 ✎ 改名</li><li>名字旁输入后保存，顶栏和看板立即同步</li><li>每个孩子的错题、积分、照片和建议各自独立</li></ul></div>' +
           '<div class="guide-block"><h4>5. 错题管理与导出</h4><ul><li>按年级 / 章节 / 知识点 / 题型 / 错误次数 / 关键词组合筛选</li><li>可标记重点错题，错满 2 次也自动进重点</li><li>导出 JSON 或复习卷 HTML，支持打印答题卷 / 答案版</li></ul></div>' +
           '<div class="guide-block"><h4>6. 家长 / 老师看板</h4><ul><li>可切换查看任一孩子的基本信息与学习使用情况</li><li>查看近 7 天作答、薄弱知识点和最近记录</li><li>孩子端不显示家长 / 老师入口，后台入口是顶栏齿轮</li></ul></div>' +
-          '<div class="guide-block"><h4>7. 鼓励与互动</h4><ul><li>每轮结束显示鼓励语，减少挫败感</li><li>同桌竞技：两人轮流答题比得分</li><li>积分兑换背景、发饰、徽章，装扮自己的形象</li></ul></div>' +
+          '<div class="guide-block"><h4>7. 鼓励与互动</h4><ul><li>每答完一题：配插画和一句贴合情况的鼓励，答对夸思路、答错给台阶</li><li>连对 2 / 3 / 5 题、错题逆袭、计算专项各有专属鼓励语和插画</li><li>每轮结束按成绩给大鼓励卡：满分皇冠、高分奖杯、进步星星、困难时暖心陪伴</li><li>同桌竞技：两人轮流答题比得分；积分兑换背景、发饰、徽章，装扮自己的形象</li></ul></div>' +
           '<div class="guide-block"><h4>8. 知识点图谱</h4><ul><li>按知识点分组错题，显示掌握进度与关联章节</li><li>拓扑图标出高频、薄弱和已掌握节点</li><li>自动生成简洁复习建议与阶段进步总结</li></ul></div>' +
           '<div class="guide-block"><h4>9. 数据与备份</h4><ul><li>正确率、作答记录、薄弱知识点排行</li><li>题库与学习记录分别支持 JSON 导出 / 恢复</li></ul></div>' +
-          '<div class="guide-block"><h4>10. 真题录入与题源</h4><ul><li>内置题是示例题，可在题库管理设为仅实际录入题</li><li>拍照录入可填来源试卷与原卷题号，答案留空会标注需核对原卷</li><li>支持导入技能题库 HTML（window.QUESTIONS），只追加不覆盖</li><li>公式按规范显示水平分数、上下标，答案与解析禁止编造</li></ul></div>' +
+          '<div class="guide-block"><h4>10. 真题录入与题源</h4><ul><li>教材真题来自北师大版课本例题，带教材章节与页码来源标注，自动算作真题</li><li>教材题答案来自教材解答或严格验算；照片录入答案留空会标注需核对原卷</li><li>内置 105 题是示例题，可在题库管理设为仅实际录入题只看真题</li><li>支持导入技能题库 HTML（window.QUESTIONS），只追加不覆盖</li><li>公式按规范显示水平分数、上下标，答案与解析禁止编造</li><li>内置题逐题验算审核，三视图、等腰、相似等图形题配图解并校正解析</li></ul></div>' +
+          '<div class="guide-block"><h4>11. 计算专项（基础不扎实专用）</h4><ul><li>针对计算薄弱定向出题：有理数运算、乘方符号、整式加减、方程、幂运算、整式乘法六类</li><li>30 道题答案全部经脚本独立验算，确保不出错题</li><li>可“专练某一类”，或在自由组卷时勾选“弱项优先”，错题多的类型自动排前面</li><li>专项答错同样进错题本，可继续用常错题定向测试反复攻克</li></ul></div>' +
         '</div>' +
       '</div>' +
     '</div>' +
@@ -2035,7 +2376,7 @@ function chosenAnswerText(q) {
     var key = session.selected || '';
     var idx = key ? key.charCodeAt(0) - 65 : -1;
     var text = idx >= 0 && q.options && q.options[idx] ? q.options[idx] : '';
-    return '你的答案：' + (key || '未选择') + (text ? '（' + esc(text) + '）' : '');
+    return '你的答案（首次选择）：' + (key || '未选择') + (text ? '（' + esc(text) + '）' : '');
   }
   if (q.type === 'fill') return '你的答案：' + ((session.inputVal || '').trim() ? esc(session.inputVal) : '未填写');
   return '你的判定：' + (session.selfCorrect ? '我答对了' : '我答错了');
@@ -2047,7 +2388,7 @@ function pageSession() {
   if (!q) { session.index++; return pageSession(); }
   var r = recOf(q.id);
   var p = pointStats[pointOf(q)] || { streak: 0 };
-  var modeLabel = session.mode === 'target' ? '定向测试' : (session.mode === 'duel' ? '同桌竞技' : '刷题练习');
+  var modeLabel = session.mode === 'target' ? '定向测试' : (session.mode === 'duel' ? '同桌竞技' : (session.mode === 'calc' ? '计算专项' : '刷题练习'));
   var duelInfo = '';
   if (session.mode === 'duel') {
     var player = session.index % 2;
@@ -2061,7 +2402,7 @@ function pageSession() {
     '<div class="progress-line" style="margin:12px 0 4px"><i style="width:' + Math.round(session.index / session.queue.length * 100) + '%"></i></div>' +
     (session.mode === 'target' ? '<div class="small muted" style="margin-top:8px">当前知识点连对进度：' + (p.streak || 0) + ' / 3</div>' : '') +
     (qPhoto(q) ? '<img class="q-photo" src="' + esc(qPhoto(q)) + '">' : '') +
-    '<div class="stem">' + (q.stem ? fmtQ(q, 'stem') : '请看图片作答') + '</div>';
+    '<div class="stem">' + (q.stem ? fmtQ(q, 'stem') : '请看图片作答') + '</div>' + renderDiagram(q);
   var body = '';
   if (q.type === 'choice') {
     body = (q.options || []).map(function (o, i) {
@@ -2079,9 +2420,8 @@ function pageSession() {
     }).join('');
     if (!session.revealed) {
       body += '<div class="answer-status' + (session.selected ? ' has' : '') + '" id="answerStatus">' +
-        (session.selected ? '当前选择：<b>' + esc(session.selected) + '</b> · 点击其他选项可修改，确认无误后提交' : '请选择一个答案，选中后会高亮显示') + '</div>' +
-        '<div class="row" style="margin-top:10px"><button class="btn btn-primary" data-act="submit-choice"' + (session.selected ? '' : ' disabled') + '>确认并提交</button>' +
-        (session.selected ? '<button class="btn" data-act="clear-choice">清除选择</button>' : '') + '</div>';
+        (session.selected ? '已锁定首次选择：<b>' + esc(session.selected) + '</b> · 选定后不可修改，以第一次的选择计分' : '请选择一个答案 · 选定后即锁定，不能更改，请想好再选') + '</div>' +
+        '<div class="row" style="margin-top:10px"><button class="btn btn-primary" data-act="submit-choice"' + (session.selected ? '' : ' disabled') + '>确认并提交</button></div>';
     }
   } else if (q.type === 'fill') {
     var hasInput = !!(session.inputVal || '').trim();
@@ -2094,13 +2434,13 @@ function pageSession() {
   } else {
     var hasText = !!(session.inputVal || '').trim();
     var label = q.type === 'image' ? '写出答案或思路（可选）' : '写出解题过程（可选）';
-    body = '<div class="field" style="width:100%">' + label + '<textarea id="answerInput" class="' + (hasText ? 'has-value' : '') + '" placeholder="在这里写出你的解答"' + (session.revealed ? ' disabled' : '') + '>' + esc(session.inputVal) + '</textarea></div>' +
+    body = '<div class="field" style="width:100%">' + label + '<textarea id="answerInput" class="' + (hasText ? 'has-value' : '') + '" placeholder="在这里写出你的解答"' + (session.revealed || session.answerShown ? ' disabled' : '') + '>' + esc(session.inputVal) + '</textarea></div>' +
       (session.revealed ? '' :
-        '<div class="answer-status' + (hasText ? ' has' : '') + '" id="answerStatus">' + (hasText ? '已写入你的解答，可随时修改；写完后对照答案自评' : '可以先写出自己的思路，再对照答案自评') + '</div>' +
+        '<div class="answer-status' + (hasText ? ' has' : '') + '" id="answerStatus">' + (hasText ? '已写入你的解答 · 点“提交并查看答案”后锁定，不能再改' : '先写出自己的思路，提交后才会显示参考答案') + '</div>' +
         '<div class="row" style="margin-top:10px">' +
         (session.answerShown
           ? '<button class="btn btn-green" data-act="self" data-ok="1">对照答案后：我答对了</button><button class="btn btn-danger" data-act="self" data-ok="0">对照答案后：我答错了</button>'
-          : '<button class="btn btn-primary" data-act="show-answer">我写完了，显示参考答案</button>') +
+          : '<button class="btn btn-primary" data-act="show-answer">提交并查看答案</button>') +
         '<button class="btn" data-act="clear-answer" id="clearAnswerBtn"' + (hasText ? '' : ' hidden') + '>清空重写</button></div>' +
         (session.answerShown ? '<div class="answer-preview"><b>参考答案</b><div>' + (q.answer ? fmtQ(q, 'answer') : '请对照图片核对') + '</div>' + (q.analysis ? '<div class="small muted">解析：' + fmtQ(q, 'analysis') + '</div>' : '') + (q.note ? '<div class="small muted">备注：' + esc(q.note) + '</div>' : '') + '</div>' : ''));
   }
@@ -2109,8 +2449,9 @@ function pageSession() {
     var ok = session.lastCorrect;
     var extra = session.mode === 'target' ? ('　同类知识点连对 ' + ((pointStats[pointOf(q)] || {}).streak || 0) + ' / 3') : '';
     fb = '<div class="feedback ' + (ok ? 'ok' : 'no') + '"><b>' + (ok ? '回答正确' : '回答错误') + extra + '</b>' +
-      '<div>' + chosenAnswerText(q) + '</div>' +
+      '<div>' + chosenAnswerText(q) + ' · 以第一次作答计分</div>' +
       '正确答案：' + (q.answer ? fmtQ(q, 'answer') : '请对照图片核对') + '<br>解析：' + (q.analysis ? fmtQ(q, 'analysis') : '暂无解析，建议请家长或老师讲解。') + (q.note ? '<br>备注：' + esc(q.note) : '') + '</div>' +
+      cheerForQuestion(q, ok) +
       '<div class="row" style="margin-top:14px"><button class="btn btn-primary" data-act="next">' + (session.index + 1 >= session.queue.length ? '查看结果' : '下一题') + '</button></div>';
   }
   return head + body + fb + '</div>';
@@ -2122,17 +2463,18 @@ function finishHtml() {
     var resultText = a > b ? (s.players[0] + ' 赢啦！') : (a < b ? (s.players[1] + ' 这次领先，下一轮再比！') : '平局，你们都很棒！');
     return '<div class="card"><div class="card-title">同桌竞技结束</div>' +
       '<div class="duel-score"><div><div class="duel-name">' + esc(s.players[0]) + '</div><div class="duel-num">' + a + '</div></div><div class="duel-vs">VS</div><div><div class="duel-name">' + esc(s.players[1]) + '</div><div class="duel-num">' + b + '</div></div></div>' +
-      cheer(esc(resultText) + ' 重要的是一起认真过关。') +
+      cheerCard({ art: (a === b ? 'rainbow' : 'trophy'), big: true, tone: 'ok', kicker: '一起过关最开心',
+        text: resultText + ' 重要的是一起认真过关。', sub: '认真比输赢更值得开心，下一局继续。' }) +
       '<div class="hr"></div><div class="row"><button class="btn btn-primary" data-act="goto-home">返回面板</button><button class="btn" data-act="again">再来一局</button><button class="btn" data-act="goto-duel">重新约战</button></div></div>';
   }
   var right = s.results.filter(function (x) { return x.correct; }).length;
   var wrong = s.results.length - right;
   var acc = s.results.length ? Math.round(right / s.results.length * 100) : 0;
   var wrongQs = s.results.filter(function (x) { return !x.correct; }).map(function (x) { return questions.find(function (q) { return q.id === x.qid; }); }).filter(Boolean);
-  return '<div class="card"><div class="card-title">本轮测试完成</div>' +
-    cheer(right > 0 ? '又答对了 ' + right + ' 题，坚持得很棒！' : '这一轮有点难，但你已经把错题找出来了，下一步就更好办。') +
+  return '<div class="card"><div class="card-title">本轮测试完成 · ' + esc(currentName()) + '辛苦啦</div>' +
+    cheerForFinish(s) +
     '<div class="grid grid-4" style="margin-top:14px">' +
-      metric('作答', s.results.length + ' 题', s.mode === 'target' ? '定向测试' : '普通练习', 'blue') +
+      metric('作答', s.results.length + ' 题', s.mode === 'target' ? '定向测试' : (s.mode === 'calc' ? '计算专项' : '普通练习'), 'blue') +
       metric('正确率', acc + '%', '答对 ' + right + ' 题', 'green') +
       metric('错题', wrong + ' 题', s.mode === 'target' ? '继续留在测试库' : '已自动收入错题本', 'red') +
       metric('新归档', s.newMastered.length + ' 题', '连续答对达标', 'amber') +
@@ -2314,13 +2656,12 @@ document.addEventListener('click', function (e) {
     var pnl = document.getElementById('adminPanel'); if (pnl) pnl.hidden = true;
   }
   else if (act === 'opt') {
-    if (session && !session.revealed) { session.selected = el.getAttribute('data-opt'); render(); }
+    if (session && !session.revealed && !session.selected) { session.selected = el.getAttribute('data-opt'); render(); }
+    else if (session && !session.revealed && session.selected) { toast('已锁定首次选择，不能改选；确认无误请提交'); }
   } else if (act === 'submit-choice') {
     if (!session || session.revealed || !session.selected) return;
     var q1 = questions.find(function (x) { return x.id === session.queue[session.index]; });
     revealAnswer(session.selected === q1.answer);
-  } else if (act === 'clear-choice') {
-    if (session && !session.revealed) { session.selected = null; render(); }
   } else if (act === 'submit-fill') {
     if (!session || session.revealed) return;
     var inp = document.getElementById('answerInput');
@@ -2534,6 +2875,17 @@ document.addEventListener('click', function (e) {
   } else if (act === 'goto-home') { setPage('home'); }
   else if (act === 'goto-practice') { setPage('practice'); }
   else if (act === 'goto-target') { setPage('target'); }
+  else if (act === 'goto-calc') { setPage('calc'); }
+  else if (act === 'start-calc') {
+    calcView.category = document.getElementById('calcCat').value;
+    calcView.difficulty = document.getElementById('calcDiff').value;
+    calcView.count = parseInt(document.getElementById('calcCount').value, 10) || 10;
+    var cw = document.getElementById('calcWeakFirst');
+    calcView.weakFirst = !!(cw && cw.checked);
+    var cq = buildCalcQueue();
+    if (cq) startSession('calc', cq);
+  }
+  else if (act === 'start-calc-cat') { startCalcCategory(el.getAttribute('data-cat')); }
   else if (act === 'goto-key') { setPage('key'); }
   else if (act === 'goto-knowledge') { setPage('knowledge'); }
   else if (act === 'goto-wrong' || act === 'goto-stats') {
@@ -2546,6 +2898,7 @@ document.addEventListener('input', function (e) {
   if (e.target.id === 'kidNameInput' && kidForm) { kidForm.value = e.target.value; return; }
   if (!session) return;
   if (e.target.id !== 'answerInput') return;
+  if (session.revealed || session.answerShown) return; // 提交后锁定，改答案无效
   session.inputVal = e.target.value;
   var has = !!(session.inputVal || '').trim();
   if (e.target.classList) e.target.classList.toggle('has-value', has);
@@ -2573,6 +2926,9 @@ document.addEventListener('change', function (e) {
   if (e.target.id === 'dashChild') { viewUid = e.target.value; render(); return; }
   if (e.target.id === 'kgScope') { mapView.scope = e.target.value; render(); return; }
   if (e.target.id === 'kgLimit') { mapView.limit = e.target.value; render(); return; }
+  if (e.target.id === 'calcCat') { calcView.category = e.target.value; render(); return; }
+  if (e.target.id === 'calcDiff') { calcView.difficulty = e.target.value; render(); return; }
+  if (e.target.id === 'calcCount') { calcView.count = parseInt(e.target.value, 10) || 10; return; }
   if (e.target.id === 'sourceMode') { settings.sourceMode = e.target.value; save(STORE_S, settings); toast('题源偏好已保存'); render(); return; }
   if (e.target.id === 'bankHtmlFile' && e.target.files && e.target.files[0]) {
     var bhReader = new FileReader();
