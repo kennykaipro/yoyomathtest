@@ -1,10 +1,19 @@
-const CACHE_NAME = 'mathbank-v2';
+const CACHE_NAME = 'mathbank-v5';
 const APP_SHELL = [
   './',
   './index.html',
   './css/style.css',
+  './js/textbook-questions.js',
+  './js/calc-questions.js',
   './js/data.js',
   './js/app.js',
+  './assets/cheer/star.svg',
+  './assets/cheer/rainbow.svg',
+  './assets/cheer/hug.svg',
+  './assets/cheer/trophy.svg',
+  './assets/cheer/crown.svg',
+  './assets/cheer/mountain.svg',
+  './assets/cheer/sunflower.svg',
   './manifest.webmanifest',
   './icons/icon-192.png',
   './icons/icon-512.png'
