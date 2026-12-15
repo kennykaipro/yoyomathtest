@@ -1,0 +1,26 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 110" role="img" aria-label="雨过天晴的暖心小景">
+  <defs>
+    <linearGradient id="ch-sun" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#ffe9a8"/><stop offset="1" stop-color="#ffc857"/>
+    </linearGradient>
+  </defs>
+  <circle cx="124" cy="30" r="16" fill="url(#ch-sun)" opacity=".9"/>
+  <g stroke="#ffc857" stroke-width="2.5" stroke-linecap="round" opacity=".8">
+    <path d="M124 6v6M124 48v6M100 30h6M142 30h6M107 13l4 4M141 13l-4 4"/>
+  </g>
+  <g fill="#dbeafe">
+    <ellipse cx="58" cy="44" rx="27" ry="16"/><circle cx="45" cy="39" r="13"/><circle cx="60" cy="33" r="15"/><circle cx="74" cy="42" r="11"/>
+  </g>
+  <g stroke="#8ecae6" stroke-width="2.5" stroke-linecap="round" opacity=".85">
+    <path d="M46 62v7M60 64v8M74 61v6"/>
+  </g>
+  <path d="M20 90q14-22 28 0" fill="#c8e6c9" opacity=".75"/>
+  <g transform="translate(78 74)">
+    <path d="M0 20V2" stroke="#7fb069" stroke-width="2.5" stroke-linecap="round"/>
+    <path d="M0 10c-8-2-11-8-9-12 6 0 10 4 9 12z" fill="#a8d5a2"/>
+    <path d="M0 13c8-2 11-8 9-12-6 0-10 4-9 12z" fill="#a8d5a2"/>
+    <circle cx="0" cy="-2" r="7" fill="#ffafcc"/><circle cx="0" cy="-2" r="2.6" fill="#fff3b0"/>
+    <g fill="#ffd166"><circle cx="7" cy="-9" r="2"/><circle cx="-7" cy="-9" r="2"/></g>
+  </g>
+  <path d="M16 98q64 10 128 0" fill="none" stroke="#f6e8fa" stroke-width="5" stroke-linecap="round"/>
+</svg>
