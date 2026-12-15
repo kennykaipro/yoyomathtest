@@ -1,0 +1,23 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 160 110" role="img" aria-label="彩虹和闪闪发光的小路">
+  <defs>
+    <linearGradient id="cr-sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#eaf6ff"/><stop offset="1" stop-color="#fff6fb"/>
+    </linearGradient>
+  </defs>
+  <rect x="8" y="12" width="144" height="88" rx="18" fill="url(#cr-sky)"/>
+  <g fill="none" stroke-linecap="round">
+    <path d="M24 88A56 56 0 0 1 136 88" stroke="#ffafcc" stroke-width="9"/>
+    <path d="M32 88A48 48 0 0 1 128 88" stroke="#ffd166" stroke-width="9"/>
+    <path d="M40 88A40 40 0 0 1 120 88" stroke="#bde0fe" stroke-width="9"/>
+    <path d="M48 88A32 32 0 0 1 112 88" stroke="#c8e6c9" stroke-width="9"/>
+  </g>
+  <g fill="#fff" opacity=".95">
+    <ellipse cx="22" cy="86" rx="15" ry="9"/><ellipse cx="138" cy="86" rx="15" ry="9"/>
+    <circle cx="18" cy="81" r="7"/><circle cx="27" cy="80" r="6"/><circle cx="142" cy="81" r="7"/><circle cx="133" cy="80" r="6"/>
+  </g>
+  <g fill="#ffb703">
+    <path d="M80 18l2.4 5.2 5.7.7-4.2 3.8 1.1 5.6L80 30.4l-5 3 1.1-5.7-4.2-3.8 5.7-.7z"/>
+    <circle cx="53" cy="28" r="2"/><circle cx="108" cy="26" r="2.4"/>
+  </g>
+  <path d="M62 99q18 5 36 0" fill="none" stroke="#cdb4db" stroke-width="3" stroke-linecap="round" stroke-dasharray="1 7"/>
+</svg>
